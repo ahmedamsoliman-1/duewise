@@ -8,7 +8,10 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "publish:android-release": "node scripts/publish-android-release.mjs",
+    "verify:android-download": "node scripts/verify-android-download.mjs",
+    "test:mobile-contracts": "node --test scripts/mobile-contracts.test.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.1.1",

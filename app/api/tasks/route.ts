@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { makeCrudHandlers } from "@/lib/api/crud";
 import { apiError } from "@/lib/api/errors";
+import { preparePatchPayload, serializeDocument } from "@/lib/api/document-data";
 import { requireUser } from "@/lib/auth/server";
 import { nextOccurrenceDate, shouldCreateNextOccurrence, type RecurrenceInterval } from "@/lib/dates/recurring";
 import { userCollection } from "@/lib/firestore/collections";
@@ -25,8 +26,10 @@ async function createNextTaskOccurrence(userId: string, current: Record<string, 
   if (!shouldCreateNextOccurrence(current.dueDate, interval, recurrenceEndDate)) return;
 
   const nextDueDate = nextOccurrenceDate(current.dueDate, interval);
+  const source = { ...current };
+  delete source.id;
   const ref = await userCollection(userId, "tasks").add({
-    ...current,
+    ...source,
     title: current.title,
     dueDate: nextDueDate,
     reminderDates: [],
@@ -43,7 +46,7 @@ async function patchTask(request: NextRequest) {
     const body = await request.json();
     const id = z.string().min(1).parse(body.id);
     const payload = taskSchema.partial().parse(body) as Record<string, unknown>;
-    const rest = { ...payload };
+    const rest = preparePatchPayload(payload);
     delete rest.id;
     const ref = userCollection(user.uid, "tasks").doc(id);
     const currentDoc = await ref.get();
@@ -60,7 +63,7 @@ async function patchTask(request: NextRequest) {
     }
 
     const updatedDoc = await ref.get();
-    return NextResponse.json({ data: { id, ...updatedDoc.data() } });
+    return NextResponse.json({ data: serializeDocument(updatedDoc.id, updatedDoc.data() ?? {}) });
   } catch (error) {
     return apiError(error);
   }

@@ -68,11 +68,13 @@ export const inventorySchema = z.object({
   name: z.string().trim().min(1),
   category: z.string().trim().min(1),
   purchaseDate: optionalDate,
-  purchasePrice: z.coerce.number().min(0).optional().or(z.literal("")),
+  purchasePrice: z.union([z.null(), z.literal(""), z.coerce.number().min(0)]).optional(),
   currency: z.string().trim().min(3).max(3).default("USD"),
   warrantyExpiryDate: optionalDate,
   documentIds: relationIds,
   receiptDocumentId: optionalText,
+  imageUrl: optionalFileRef,
+  storagePath: optionalText,
   notes: optionalText
 });
 

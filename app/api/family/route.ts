@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth/server";
 import { apiError } from "@/lib/api/errors";
+import { prepareCreatePayload, preparePatchPayload, serializeDocument as serialize } from "@/lib/api/document-data";
 import { userCollection } from "@/lib/firestore/collections";
 import { familySchema } from "@/lib/validators/schemas";
 import { initRedis, getOrSet, invalidate } from "@/lib/redis/client";
@@ -13,19 +14,6 @@ import { initRedis, getOrSet, invalidate } from "@/lib/redis/client";
 initRedis().catch(err => {
   console.warn('[Redis] Initialization warning:', err.message);
 });
-
-function clean(value: Record<string, unknown>) {
-  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== "" && item !== undefined));
-}
-
-function serialize(id: string, data: FirebaseFirestore.DocumentData) {
-  return {
-    id,
-    ...data,
-    createdAt: data.createdAt?.toDate?.().toISOString?.() ?? data.createdAt,
-    updatedAt: data.updatedAt?.toDate?.().toISOString?.() ?? data.updatedAt
-  };
-}
 
 export async function GET(request: NextRequest) {
   try {
@@ -49,7 +37,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const user = await requireUser(request);
-    const payload = clean(familySchema.parse(await request.json()));
+    const payload = prepareCreatePayload(familySchema.parse(await request.json()));
     
     const ref = await userCollection(user.uid, 'familyMembers').add({
       ...payload,
@@ -73,7 +61,7 @@ export async function PATCH(request: NextRequest) {
     const user = await requireUser(request);
     const body = await request.json();
     const id = z.string().min(1).parse(body.id);
-    const payload = clean(familySchema.partial().parse(body));
+    const payload = preparePatchPayload(familySchema.partial().parse(body));
     delete payload.id;
     
     const ref = userCollection(user.uid, 'familyMembers').doc(id);

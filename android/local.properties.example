@@ -1,0 +1,5 @@
+## Machine-specific. Never commit real secrets here.
+sdk.dir=/Users/ahmedsoliman/Library/Android/sdk
+duewise.api.base.url=https://duewise.aamsdn.space
+duewise.api.debug.base.url=http://10.0.2.2:3000
+duewise.google.web.client.id=

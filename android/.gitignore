@@ -1,0 +1,22 @@
+# Built-in Firebase configuration and signing credentials must never be committed.
+google-services.json
+*.jks
+*.keystore
+*.p12
+*.key
+keystore.properties
+keystore/
+
+.gradle/
+build/
+*/build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+captures/
+.externalNativeBuild/
+.cxx/
+.kotlin/
+*.log
+schemas/

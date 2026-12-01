@@ -92,6 +92,21 @@ The endpoint also accepts `POST` JSON:
 
 The endpoint sends at most one attention digest push per user per day and records delivery under `notificationDeliveries` to avoid duplicates.
 
+## Android companion
+
+The native Android app (`com.duewise.app`) is distributed as an exact, signed APK through the public website route `GET /api/app-download/android`. The route streams a fixed object from the existing private GCS bucket through Firebase Admin; it does not require user authentication or expose a signed storage URL.
+
+Release metadata lives in `lib/mobile/release.json`. Until its real `byteSize` and `sha256` are finalized and the APK is published, the route deliberately returns 503. After building the signed Android release and updating that metadata, verify and publish it from the repository root:
+
+```bash
+node scripts/publish-android-release.mjs --dry-run
+node scripts/publish-android-release.mjs --publish
+node scripts/verify-android-download.mjs http://localhost:3000
+node --test scripts/mobile-contracts.test.mjs
+```
+
+The publish runner reads the same `.env.local`/`.env` Firebase Admin credentials and storage bucket settings as the website, or falls back to Application Default Credentials. Upload and read-back verification require the explicit `--publish` flag. The direct `node` commands also work when the machine's `npm` launcher is unavailable. See [docs/android-companion.md](docs/android-companion.md) for build, signing, deployment, and anonymous download checks.
+
 ## Firebase Data Model
 
 All application data is scoped under:
@@ -133,8 +148,9 @@ The app uses one codebase for frontend pages and server-side BFF routes:
 - `/api/dashboard`
 - `/api/timeline`
 - `/api/export`
+- `/api/app-download/android` (public APK download, including HEAD)
 
-Client requests include the Firebase ID token as a bearer token. Route handlers verify it with Firebase Admin SDK and only operate inside `users/{uid}`.
+Authenticated client requests include the Firebase ID token as a bearer token. Resource route handlers verify it with Firebase Admin SDK and only operate inside `users/{uid}`; the fixed Android APK download is the intentional public exception.
 
 ## Deploy to Firebase Hosting
 

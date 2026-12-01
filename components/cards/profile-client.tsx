@@ -21,6 +21,7 @@ import {
   updateProfile
 } from "firebase/auth";
 import { useEffect, useMemo, useState } from "react";
+import { MobileAppCard } from "@/components/cards/mobile-app-card";
 import { useAuth } from "@/components/layout/auth-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -445,6 +446,8 @@ export function ProfileClient() {
             </Button>
           </div>
         </Card>
+
+        <MobileAppCard />
       </div>
     </div>
   );
