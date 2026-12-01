@@ -8,3 +8,5 @@ storage-debug.log
 *.tsbuildinfo
 *git_sh
 .claude
+
+temp/

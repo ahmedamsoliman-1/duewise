@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paper">#FAF8F4</color>
+    <color name="paper_dark">#100E0C</color>
+    <color name="brand">#EA8C14</color>
+    <color name="onyx">#181410</color>
+</resources>

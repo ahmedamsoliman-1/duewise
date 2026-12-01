@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Duewise</string>
+    <string name="notification_channel_name">Duewise reminders</string>
+    <string name="notification_channel_description">Daily life-admin reminders from Duewise.</string>
+</resources>

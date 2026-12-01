@@ -1,0 +1,8 @@
+{
+  "goal": {
+    "max_turns": 1000,
+    "max_tokens": 0,
+    "max_minutes": 0,
+    "at_budget": "summarise"
+  }
+}
