@@ -49,6 +49,8 @@ data class AppUiState(
     val resourceLoads: Map<ResourceKind, DataLoadState> = emptyMap(),
     val authBusy: Boolean = false,
     val authError: String? = null,
+    val sessionChecking: Boolean = false,
+    val sessionCheckFailed: Boolean = false,
     val saving: Boolean = false,
     val uploading: Boolean = false,
     val exporting: Boolean = false,
@@ -154,6 +156,7 @@ class AppViewModel @Inject constructor(
         val session = mutableState.value.session as? Session.SignedIn ?: return
         if (sessionPreparing || (preparedUid == session.user.uid && mutableState.value.loaded)) return
         sessionPreparing = true
+        mutableState.update { it.copy(sessionChecking = true, sessionCheckFailed = false) }
         viewModelScope.launch {
             try {
                 auth.finishSignIn()
@@ -163,9 +166,12 @@ class AppViewModel @Inject constructor(
                 }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
-                showError(auth.friendlyError(error))
+                // An unknown MFA result must never leave an empty, apparently unlocked workspace.
+                // The BFF remains authoritative; this screen offers a status retry without an unnecessary OTP.
+                mutableState.update { it.copy(sessionCheckFailed = true) }
             } finally {
                 sessionPreparing = false
+                mutableState.update { it.copy(sessionChecking = false) }
             }
         }
     }
@@ -357,9 +363,9 @@ class AppViewModel @Inject constructor(
         performAuth { auth.signInWithGoogle(context) }
     }
 
-    fun verifyMfa(code: String, rememberDevice: Boolean) {
+    fun verifyMfa(code: String) {
         performAuth(inlineErrors = true) {
-            auth.verifyMfa(code, rememberDevice)
+            auth.verifyMfa(code)
             preparedUid = (mutableState.value.session as? Session.SignedIn)?.user?.uid
             mutableState.update { it.copy(loaded = false) }
             refreshAll()

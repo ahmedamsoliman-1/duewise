@@ -34,7 +34,7 @@ fun bodyOf(vararg pairs: Pair<String, JsonElement?>): JsonObject =
 class ApiException(val httpStatus: Int, message: String) : Exception(message)
 class MfaRequiredException : Exception("Two-factor verification required.")
 
-/** Persistent OkHttp cookie jar so the BFF's 12 h MFA session survives app restarts. */
+/** Persistent OkHttp jar keeps both the MFA session and trusted device across app restarts. */
 @Singleton
 class MfaCookieStore @Inject constructor(@ApplicationContext context: Context) : CookieJar {
     private val prefs: SharedPreferences =

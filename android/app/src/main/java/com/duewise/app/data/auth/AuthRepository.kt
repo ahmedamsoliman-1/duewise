@@ -149,7 +149,10 @@ class AuthRepository @Inject constructor(
     /** Mirrors components/layout/auth-provider.tsx: check MFA, then ensure users/{uid}. */
     suspend fun finishSignIn() {
         if (!firebaseSupported) return
-        val pending = runCatching { authenticatedRequest { api.mfaStatus().data } }.getOrNull()?.let { it.enabled && !it.verified } == true
+        // Never treat an unknown MFA state as verified. Network/status errors stay visible
+        // in the authentication flow rather than silently opening an unverified workspace.
+        val status = authenticatedRequest { api.mfaStatus().data }
+        val pending = status.enabled && !status.verified
         if (mutableSession.value !is Session.SignedIn) return
         if (pending) {
             (mutableSession.value as? Session.SignedIn)?.let { mutableSession.value = Session.MfaRequired(it.user) }
@@ -158,14 +161,15 @@ class AuthRepository @Inject constructor(
         }
     }
 
-    suspend fun verifyMfa(code: String, rememberDevice: Boolean) {
+    /** Firebase Auth persists the account locally; successful native MFA also trusts this device. */
+    suspend fun verifyMfa(code: String) {
         try {
             authenticatedRequest(invalidateSessionOnUnauthorized = false) {
                 api.mfaVerify(
                     kotlinx.serialization.json.JsonObject(
                         mapOf(
                             "code" to kotlinx.serialization.json.JsonPrimitive(code.trim()),
-                            "rememberDevice" to kotlinx.serialization.json.JsonPrimitive(rememberDevice),
+                            "rememberDevice" to kotlinx.serialization.json.JsonPrimitive(true),
                         ),
                     ),
                 )

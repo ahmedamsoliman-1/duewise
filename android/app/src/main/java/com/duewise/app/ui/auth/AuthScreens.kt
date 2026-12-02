@@ -26,8 +26,6 @@ import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -194,10 +192,39 @@ private fun AuthForm(state: AppUiState, viewModel: AppViewModel, onGoogle: () ->
 }
 
 @Composable
+fun MfaStatusErrorScreen(state: AppUiState, viewModel: AppViewModel) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        DuewiseMark(showEnvironment = true)
+        Spacer(Modifier.height(30.dp))
+        DuewiseCard(Modifier.widthIn(max = 450.dp).fillMaxWidth()) {
+            Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text("We couldn't verify your security status", style = MaterialTheme.typography.headlineMedium, color = DuewiseTheme.colors.ink, textAlign = TextAlign.Center)
+                Text(
+                    "Your workspace stays locked until this check succeeds. Check your connection and try again; you do not need to enter a code yet.",
+                    color = DuewiseTheme.colors.muted,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                )
+                PrimaryButton(
+                    text = "Try security check again", icon = Icons.Rounded.Security, loading = state.sessionChecking,
+                    enabled = !state.sessionChecking, modifier = Modifier.fillMaxWidth(), onClick = viewModel::openSession,
+                )
+                TextButton(onClick = viewModel::signOut, enabled = !state.sessionChecking, modifier = Modifier.height(48.dp)) {
+                    Text("Cancel and use another account", color = DuewiseTheme.colors.muted)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun MfaScreen(state: AppUiState, viewModel: AppViewModel) {
     val c = DuewiseTheme.colors
     var code by rememberSaveable { mutableStateOf("") }
-    var rememberDevice by rememberSaveable { mutableStateOf(true) }
     var localError by rememberSaveable { mutableStateOf<String?>(null) }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(22.dp),
@@ -224,16 +251,18 @@ fun MfaScreen(state: AppUiState, viewModel: AppViewModel) {
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     colors = duewiseTextFieldColors(), shape = RoundedCornerShape(14.dp),
                 )
-                Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = rememberDevice, onCheckedChange = { rememberDevice = it }, colors = CheckboxDefaults.colors(checkedColor = c.brandStrong))
-                    Text("Remember this device", color = c.ink, style = MaterialTheme.typography.bodyMedium)
-                }
+                Text(
+                    "Stay signed in on this device. A successful code trusts it for 30 days at a time while you keep using Duewise.",
+                    color = c.muted,
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Center,
+                )
                 (localError ?: state.authError)?.let { InlineMessage(it) }
                 PrimaryButton(
                     text = "Verify and continue", icon = Icons.Rounded.Lock, loading = state.authBusy,
                     enabled = code.length == 6, modifier = Modifier.fillMaxWidth(),
                     onClick = {
-                        if (code.length == 6) viewModel.verifyMfa(code, rememberDevice)
+                        if (code.length == 6) viewModel.verifyMfa(code)
                         else localError = "Enter all 6 digits."
                     },
                 )
