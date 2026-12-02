@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
-import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { deflateSync } from "node:zlib";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -24,6 +25,7 @@ const results = [];
 const differences = [];
 const created = { tasks: [], documents: [], subscriptions: [], inventory: [], familyMembers: [], lifeEvents: [], streamItems: [] };
 const uploads = new Map();
+let mfaCookies = "";
 
 if (existsSync(resolve(rootDir, ".env.local"))) process.loadEnvFile(resolve(rootDir, ".env.local"));
 else if (existsSync(resolve(rootDir, ".env"))) process.loadEnvFile(resolve(rootDir, ".env"));
@@ -141,63 +143,224 @@ async function mfaEnroll() {
   assert(localUnverifiedAfter.status === 200 && localUnverifiedAfter.enabled === true && localUnverifiedAfter.verified === false, "A fresh local request did not require MFA after enrollment.");
   assert(productionAfter.status === 200 && productionAfter.enabled === true && productionAfter.verified === false, "Production MFA status did not expose enabled-but-unverified state.");
   await saveState({ ...state, totpSecret: setup.secret, mfaSetupAt: new Date().toISOString(), mfaEnrolledAt: new Date().toISOString() });
-  const report = { uid: state.uid, before: { enabled: before.enabled, verified: before.verified }, verification: { status: 200, enabled: verification.enabled, verified: verification.verified }, localUnverifiedAfter, productionAfter, artifact: "android/app/build/outputs/apk/release/duewise-1.0.0-release.apk", completedAt: new Date().toISOString(), secretOrCodeRecorded: false };
+  const release = JSON.parse(await readFile(resolve(rootDir, "lib/mobile/release.json"), "utf8"));
+  const report = { uid: state.uid, before: { enabled: before.enabled, verified: before.verified }, verification: { status: 200, enabled: verification.enabled, verified: verification.verified }, localUnverifiedAfter, productionAfter, artifact: `android/app/build/outputs/apk/release/duewise-${release.versionName}-release.apk`, completedAt: new Date().toISOString(), secretOrCodeRecorded: false };
   const path = await saveJson("90-mfa-enrollment.json", report);
   console.log(JSON.stringify({ enrolled: true, uid: state.uid, local: localUnverifiedAfter, production: productionAfter, report: path }, null, 2));
 }
 
-async function nativeMfaType() {
-  const state = await readState();
-  assert(typeof state.totpSecret === "string", "No enrolled TOTP secret is available in private state.");
-  const serialArg = args.indexOf("--device");
-  const serial = serialArg >= 0 ? args[serialArg + 1] : process.env.ANDROID_SERIAL;
-  assert(serial, "Use --device SERIAL or ANDROID_SERIAL to choose an Android device.");
-  const adb = process.env.ADB ?? resolve(process.env.ANDROID_HOME ?? resolve(homedir(), "Library/Android/sdk"), "platform-tools/adb");
-  assert(existsSync(adb), "ADB was not found; set ADB or ANDROID_HOME.");
-  runAdb();
-  function runAdb() {
-    for (const key of ["KEYCODE_MOVE_END", ...Array(6).fill("KEYCODE_DEL")]) {
-      const cleared = spawnSync(adb, ["-s", serial, "shell", "input", "keyevent", key], { stdio: "ignore" });
-      if (cleared.status !== 0) throw new Error("Could not focus/clear the native MFA code field using ADB.");
-    }
-    const invalid = args.includes("--invalid");
-    const code = invalid ? invalidTotpCode(state.totpSecret) : generateTotpCode(state.totpSecret);
-    const typed = spawnSync(adb, ["-s", serial, "shell", "input", "text", code], { stdio: "ignore" });
-    if (typed.status !== 0) throw new Error("Could not type the native MFA code using ADB.");
-    console.log(JSON.stringify({ typed: true, invalid, device: serial, codeRecorded: false }));
-  }
+function xmlAttribute(value) {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-async function nativeSignIn() {
-  const state = await readState();
+function nativeContext() {
   const serialArg = args.indexOf("--device");
   const serial = serialArg >= 0 ? args[serialArg + 1] : process.env.ANDROID_SERIAL;
   assert(serial, "Use --device SERIAL or ANDROID_SERIAL to choose an Android device.");
   const adb = process.env.ADB ?? resolve(process.env.ANDROID_HOME ?? resolve(homedir(), "Library/Android/sdk"), "platform-tools/adb");
   assert(existsSync(adb), "ADB was not found; set ADB or ANDROID_HOME.");
   const pause = (milliseconds) => new Promise((resolvePause) => setTimeout(resolvePause, milliseconds));
-  const input = (inputArgs) => {
-    const result = spawnSync(adb, ["-s", serial, "shell", "input", ...inputArgs], { stdio: "ignore" });
-    if (result.status !== 0) throw new Error("Native sign-in ADB input failed.");
+  const run = (...commandArgs) => {
+    const result = spawnSync(adb, ["-s", serial, ...commandArgs], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 15000, maxBuffer: 2 * 1024 * 1024 });
+    if (result.error || result.status !== 0) throw new Error(`Native smoke ADB command failed (status ${result.status}).`);
+    return result.stdout;
   };
-  input(["tap", "540", "966"]);
-  await pause(1000);
-  input(["text", state.email]);
-  await pause(2500);
-  const dumped = spawnSync(adb, ["-s", serial, "exec-out", "uiautomator", "dump", "/dev/tty"], { encoding: "utf8" });
-  const emailNode = dumped.stdout?.match(/<node\b[^>]*class="android\.widget\.EditText"[^>]*password="false"[^>]*>/g)?.[0] ?? "";
-  const emailValue = emailNode.match(/\btext="([^"]*)"/)?.[1] ?? "";
-  assert(emailValue === state.email, "Native email field did not retain the complete disposable address; no credentials were logged.");
-  input(["keyevent", "KEYCODE_BACK"]);
-  await pause(1000);
-  input(["tap", "540", "1183"]);
-  await pause(1000);
-  input(["text", state.password]);
-  await pause(3000);
-  input(["keyevent", "KEYCODE_BACK"]);
-  await pause(1000);
-  input(["tap", "576", "1381"]);
-  console.log(JSON.stringify({ submitted: true, emailVerified: true, device: serial, credentialsRecorded: false }));
+  const hierarchy = () => {
+    const dump = spawnSync(adb, ["-s", serial, "exec-out", "uiautomator", "dump", "/dev/tty"], { encoding: "utf8", timeout: 15000 });
+    if (dump.error || dump.status !== 0 || !dump.stdout?.includes("<hierarchy")) throw new Error("Could not inspect the native UI hierarchy.");
+    return dump.stdout;
+  };
+  const nodes = () => hierarchy().match(/<node\b[^>]*>/g) ?? [];
+  const clickableTarget = (predicate) => {
+    const stack = [];
+    for (const token of hierarchy().match(/<node\b[^>]*>|<\/node>/g) ?? []) {
+      if (token === "</node>") {
+        stack.pop();
+        continue;
+      }
+      if (predicate(token)) {
+        const target = [token, ...stack].reverse().find((parent) => /clickable="true"/.test(parent) && /enabled="true"/.test(parent));
+        if (target) return target;
+      }
+      // A self-closing node is a leaf, not a parent of the nodes that follow it.
+      if (!token.endsWith("/>")) stack.push(token);
+    }
+    return undefined;
+  };
+  const controlState = (predicate) => {
+    const stack = [];
+    for (const token of hierarchy().match(/<node\b[^>]*>|<\/node>/g) ?? []) {
+      if (token === "</node>") {
+        stack.pop();
+        continue;
+      }
+      if (predicate(token)) {
+        const target = [token, ...stack].reverse().find((parent) => /enabled="false"/.test(parent) || (/clickable="true"/.test(parent) && /enabled="true"/.test(parent)));
+        if (target) {
+          const attribute = (name) => target.match(new RegExp(`\\b${name}="([^"]*)"`))?.[1] ?? "";
+          return { enabled: attribute("enabled") === "true", clickable: attribute("clickable") === "true", bounds: attribute("bounds") };
+        }
+      }
+      if (!token.endsWith("/>")) stack.push(token);
+    }
+    return null;
+  };
+  const typeText = async (text) => {
+    for (const character of text) {
+      run("shell", "input", "text", character === " " ? "%s" : character);
+      await pause(60);
+    }
+  };
+  const tap = async (predicate, description) => {
+    let previousBounds;
+    let node;
+    let bounds;
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      node = clickableTarget(predicate);
+      bounds = node?.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
+      if (bounds && bounds[0] === previousBounds) break;
+      previousBounds = bounds?.[0];
+      await pause(250);
+    }
+    assert(node && bounds, `Could not find an enabled, clickable native ${description} with usable bounds.`);
+    const x = (Number(bounds[1]) + Number(bounds[3])) / 2;
+    const y = (Number(bounds[2]) + Number(bounds[4])) / 2;
+    run("shell", "input", "tap", String(x), String(y));
+    await pause(350);
+    return { x, y, description, enabledAndClickable: true };
+  };
+  const hasText = (text) => nodes().some((node) => /text="[^"]*"/.test(node) && node.includes(`text="${xmlAttribute(text)}"`));
+  const waitFor = async (predicate, description, attempts = 45) => {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      if (predicate()) return;
+      await pause(500);
+    }
+    throw new Error(`Native UI did not reach ${description} within ${attempts / 2} seconds.`);
+  };
+  return { serial, adb, run, pause, nodes, tap, hasText, waitFor, typeText, controlState };
+}
+
+async function fillNativeText(context, predicate, description, text, isCorrect = (value) => value === text) {
+  let observedLength = -1;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    await context.tap(predicate, description);
+    await context.waitFor(() => context.nodes().some((node) => predicate(node) && /focused="true"/.test(node)), `focused ${description}`);
+    await context.pause(800);
+    context.run("shell", "input", "keyevent", "KEYCODE_MOVE_END");
+    for (const key of Array(128).fill("KEYCODE_DEL")) context.run("shell", "input", "keyevent", key);
+    await context.waitFor(() => {
+      const node = context.nodes().find(predicate) ?? "";
+      return (node.match(/\btext="([^"]*)"/)?.[1] ?? "").length === 0;
+    }, `cleared ${description}`);
+    await context.typeText(text);
+    await context.pause(500);
+    const node = context.nodes().find(predicate) ?? "";
+    const value = node.match(/\btext="([^"]*)"/)?.[1] ?? "";
+    observedLength = value.length;
+    if (isCorrect(value)) return;
+  }
+  throw new Error(`Native text entry did not settle for ${description}: expected ${text.length} characters, received ${observedLength}; no field content logged.`);
+}
+
+async function nativeMfaType() {
+  const state = await readState();
+  assert(typeof state.totpSecret === "string", "No enrolled TOTP secret is available in private state.");
+  const context = nativeContext();
+  const { serial, run, tap, hasText, waitFor, pause } = context;
+  await waitFor(() => hasText("Authenticator code"), "native MFA entry");
+  const invalid = args.includes("--invalid");
+  const code = invalid ? invalidTotpCode(state.totpSecret) : generateTotpCode(state.totpSecret);
+  await fillNativeText(context, (node) => /class="android\.widget\.EditText"/.test(node), "MFA code field", code, (value) => value === code);
+  run("shell", "input", "keyevent", "KEYCODE_BACK");
+  await pause(400);
+  await tap((node) => node.includes('text="Verify and continue"'), "MFA submit button");
+  console.log(JSON.stringify({ typed: true, invalid, submitted: true, device: serial, codeRecorded: false }));
+}
+
+async function nativeSignIn() {
+  const state = await readState();
+  const context = nativeContext();
+  const { serial, run, pause, tap, nodes, waitFor } = context;
+  await waitFor(() => nodes().some((node) => /class="android\.widget\.EditText"/.test(node) && /password="false"/.test(node)), "native sign-in screen");
+  const isEmailField = (node) => /class="android\.widget\.EditText"/.test(node) && /password="false"/.test(node);
+  const isPasswordField = (node) => /password="true"/.test(node) && /class="android\.widget\.EditText"/.test(node);
+  await fillNativeText(context, isEmailField, "email field", state.email);
+  run("shell", "input", "keyevent", "KEYCODE_BACK");
+  await pause(900);
+  await fillNativeText(context, isPasswordField, "password field", state.password, (value) => value.length === state.password.length);
+  run("shell", "input", "keyevent", "KEYCODE_BACK");
+  await pause(1400);
+  await tap((node) => node.includes('text="Sign in"'), "sign-in button");
+  console.log(JSON.stringify({ submitted: true, emailVerified: true, device: serial, credentialsRecorded: false, coordinatesDiscovered: true }));
+}
+
+async function nativeSessionCheck() {
+  const state = await readState();
+  const { run, hasText, waitFor, nodes } = nativeContext();
+  const coldRestart = args.includes("--restart");
+  if (coldRestart) {
+    run("shell", "am", "force-stop", "com.duewise.app");
+    run("shell", "am", "start", "-W", "-n", "com.duewise.app/.MainActivity");
+  }
+  const offlineStatus = args.includes("--offline-status");
+  if (offlineStatus) {
+    const localBackendReachable = await fetch("http://127.0.0.1:3001/login", { signal: AbortSignal.timeout(3000) }).then(() => true).catch(() => false);
+    assert(!localBackendReachable, "Refusing an invalid negative test: stop the local development backend first, and clear only disposable app data on the designated test AVD.");
+    await waitFor(() => hasText("We couldn't verify your security status") && hasText("Try security check again") && hasText("Your workspace stays locked until this check succeeds. Check your connection and try again; you do not need to enter a code yet."), "durable fail-closed MFA-status recovery screen");
+    assert(!hasText("Authenticator code"), "An unreachable MFA-status check must not request an unverifiable OTP.");
+    const errorPattern = /text="[^"]*(?:Could not|couldn't|cannot|Failed|Unable|try again|connection)[^"]*"/i;
+    await waitFor(() => errorPattern.test(nodes().join("\n")), "visible authentication error while MFA status is unreachable");
+  } else {
+    await waitFor(() => /text="(GOOD MORNING|GOOD AFTERNOON|GOOD EVENING)"/i.test(nodes().join("\n")), "authenticated dashboard");
+    await waitFor(() => !hasText("Authenticator code") && !hasText("Sign in to Duewise"), "trusted session dismissal of password and MFA prompts");
+  }
+  const signedIn = !offlineStatus && hasText("Tasks");
+  const dashboardVisible = /text="(GOOD MORNING|GOOD AFTERNOON|GOOD EVENING)"/i.test(nodes().join("\n"));
+  if (offlineStatus) assert(!dashboardVisible, "The application rendered the dashboard while MFA status was unreachable.");
+  else assert(signedIn, "Firebase session and trusted-device cookie did not preserve signed-in state; MFA still required or password sign-in shown.");
+  const errorFeedback = offlineStatus ? nodes().find((node) => /text="[^"]*(?:Could not|couldn't|cannot|Failed|Unable|try again|connection)[^"]*"/i.test(node))?.match(/\btext="([^"]*)"/)?.[1] ?? null : null;
+  const report = { uid: state.uid, coldRestart, offlineStatus, signedIn, passwordPromptShown: hasText("Sign in to Duewise"), mfaPromptShown: hasText("Authenticator code"), dashboardVisible, errorFeedbackVisible: Boolean(errorFeedback), errorFeedback, credentialsRecorded: false, rawNetworkDetailsRecorded: false, checkedAt: new Date().toISOString() };
+  const path = await saveJson(offlineStatus ? "native-mfa-status-failure.json" : coldRestart ? "native-cold-restart.json" : "native-signed-in.json", report);
+  console.log(JSON.stringify({ ...report, report: path }, null, 2));
+}
+
+async function productionViewerCheck() {
+  assert(!isLocal, "production-viewer-check requires the production BFF URL.");
+  const state = await readState();
+  const fixtureReport = JSON.parse(await readFile(resolve(evidenceDir, "native-viewer-fixtures.json"), "utf8"));
+  assert(fixtureReport.uid === state.uid && Array.isArray(fixtureReport.fixtures), "The viewer fixtures do not belong to this disposable account.");
+  const token = await firebaseToken(state);
+  await prepareMfaSession(token, state);
+  const stream = (await api(token, "GET", "/api/stream", 200)).data;
+  const checks = [];
+  for (const fixture of fixtureReport.fixtures) {
+    const item = stream.find((candidate) => candidate.id === fixture.id);
+    assert(item?.storagePath === fixture.storagePath, `Production did not retain the ${fixture.contentType} fixture reference.`);
+    const signed = (await api(token, "POST", "/api/storage/read-url", 200, { storagePath: fixture.storagePath })).data;
+    const target = new URL(signed.url);
+    const response = await fetch(target);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const errorCode = response.ok ? null : (bytes.toString("utf8").match(/<Code>([^<]+)<\/Code>/)?.[1] ?? null);
+    const check = {
+      fixtureId: fixture.id,
+      storagePath: fixture.storagePath,
+      fixtureBucket: fixture.bucket,
+      signedBucket: target.hostname === "storage.googleapis.com" ? target.pathname.split("/").filter(Boolean)[0] ?? null : null,
+      expectedPathPresent: target.pathname.endsWith(fixture.storagePath),
+      https: target.protocol === "https:",
+      status: response.status,
+      errorCode,
+      bytes: response.ok ? bytes.byteLength : null,
+      exactBytes: response.ok && sha256(bytes) === fixture.sha256,
+      signedUrlRecorded: false,
+    };
+    checks.push(check);
+    console.log(JSON.stringify(check));
+  }
+  const report = { baseUrl, uid: state.uid, checks, allExact: checks.every((check) => check.status === 200 && check.exactBytes), signedUrlsRecorded: false, checkedAt: new Date().toISOString() };
+  const path = await saveJson("production-viewer-storage.json", report);
+  console.log(JSON.stringify({ allExact: report.allExact, report: path }));
+  assert(report.allExact, "Production storage did not return the exact fixture bytes; see the redacted storage report.");
 }
 
 async function invalidateUser() {
@@ -233,6 +396,7 @@ async function api(token, method, path, expected, body) {
     method,
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(token && mfaCookies ? { Cookie: mfaCookies } : {}),
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
     },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
@@ -290,11 +454,55 @@ function observeCleared(label, item, fields) {
 
 function sha256(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
 
-const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP8z8DAwMDAxMDAwMAAAAwAAf8B9pQAAAAASUVORK5CYII=", "base64");
+function nativeTestPng() {
+  // A genuine 160x100 RGB image: color blocks and a diagonal, not a fake extension payload.
+  const width = 160;
+  const height = 100;
+  const pixels = Buffer.alloc(height * (width * 3 + 1));
+  for (let y = 0; y < height; y += 1) {
+    const row = y * (width * 3 + 1);
+    pixels[row] = 0;
+    for (let x = 0; x < width; x += 1) {
+      const offset = row + 1 + x * 3;
+      pixels[offset] = x < width / 2 ? 234 : 44;
+      pixels[offset + 1] = y < height / 2 ? 116 : 153;
+      pixels[offset + 2] = y - 20 < x && x < y + 20 ? 40 : 225;
+    }
+  }
+  function crc32(bytes) {
+    let crc = 0xffffffff;
+    for (const byte of bytes) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit += 1) crc = (crc & 1) ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+  function chunk(type, body) {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(body.length);
+    const crc = Buffer.alloc(4);
+    const header = Buffer.from(type, "ascii");
+    crc.writeUInt32BE(crc32(Buffer.concat([header, body])));
+    return Buffer.concat([length, header, body, crc]);
+  }
+  const dimensions = Buffer.alloc(13);
+  dimensions.writeUInt32BE(width, 0);
+  dimensions.writeUInt32BE(height, 4);
+  dimensions[8] = 8;
+  dimensions[9] = 2;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", dimensions),
+    chunk("IDAT", deflateSync(pixels)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
 
-async function uploadAndVerify(token, state, kind) {
-  const fileName = `${state.marker}-${kind}.png`;
-  const signed = (await api(token, "POST", `/api/${kind}/upload-url`, 200, { fileName, contentType: "image/png" })).data;
+const png = nativeTestPng();
+
+async function uploadAndVerify(token, state, kind, asset = { bytes: png, contentType: "image/png", extension: "png" }) {
+  const fileName = `${state.marker}-${kind}.${asset.extension}`;
+  const signed = (await api(token, "POST", `/api/${kind}/upload-url`, 200, { fileName, contentType: asset.contentType })).data;
   assert(signed.storagePath.startsWith(`users/${state.uid}/${kind}/`), `${kind}: upload path is not scoped to disposable UID`);
   assert(signed.fileUrl === `gs://${signed.bucket}/${signed.storagePath}`, `${kind}: fileUrl does not match storagePath`);
   uploads.set(signed.storagePath, signed.bucket);
@@ -302,8 +510,8 @@ async function uploadAndVerify(token, state, kind) {
   try { previousBuckets = JSON.parse(await readFile(resolve(evidenceDir, "upload-buckets.json"), "utf8")); } catch {}
   await saveJson("upload-buckets.json", { ...previousBuckets, ...Object.fromEntries(uploads) });
   results.push({ check: "signed-upload-url", kind, bucket: signed.bucket, storagePath: signed.storagePath, ttl: "server-configured" });
-  const put = await fetch(signed.uploadUrl, { method: "PUT", headers: { "Content-Type": "image/png" }, body: png });
-  results.push({ method: "PUT", path: `signed-${kind}-upload`, status: put.status, byteCount: png.length });
+  const put = await fetch(signed.uploadUrl, { method: "PUT", headers: { "Content-Type": asset.contentType }, body: asset.bytes });
+  results.push({ method: "PUT", path: `signed-${kind}-upload`, status: put.status, byteCount: asset.bytes.length });
   if (put.status !== 200) {
     const xml = await put.text();
     const code = xml.match(/<Code>([^<]+)<\/Code>/)?.[1];
@@ -311,26 +519,297 @@ async function uploadAndVerify(token, state, kind) {
     throw new Error(`${kind}: signed GCS PUT failed (${put.status})${code ? ` ${code}` : ""}${message ? `: ${message}` : ""}`);
   }
   const [stored] = await getStorage(adminApp()).bucket(signed.bucket).file(signed.storagePath).download();
-  assert(sha256(stored) === sha256(png), `${kind}: Admin GCS byte read-back differs`);
+  assert(sha256(stored) === sha256(asset.bytes), `${kind}: Admin GCS byte read-back differs`);
   results.push({ check: "gcs-readback", kind, storagePath: signed.storagePath, bytes: stored.length, sha256: sha256(stored) });
-  return { ...signed, fileName, contentType: "image/png" };
+  return { ...signed, fileName, contentType: asset.contentType };
 }
 
-async function verifySignedRead(token, upload, download = false) {
+async function verifySignedRead(token, upload, download = false, expectedBytes = png) {
   const route = download ? "/api/storage/download-url" : "/api/storage/read-url";
   const signed = (await api(token, "POST", route, 200, { storagePath: upload.storagePath })).data;
   assert(typeof signed.url === "string" && signed.url.startsWith("https://"), "Signed read URL is absent or not HTTPS");
   const response = await fetch(signed.url);
   const bytes = Buffer.from(await response.arrayBuffer());
   results.push({ method: "GET", path: download ? "signed-download" : "signed-read", status: response.status, disposition: response.headers.get("content-disposition") ? "present" : "absent", bytes: bytes.length });
-  assert(response.status === 200 && sha256(bytes) === sha256(png), "Signed URL did not return the uploaded bytes");
+  assert(response.status === 200 && sha256(bytes) === sha256(expectedBytes), "Signed URL did not return the uploaded bytes");
   assert(!download || /attachment/i.test(response.headers.get("content-disposition") ?? ""), "Download URL did not request attachment disposition");
 }
 
-async function deleteResource(token, collection, id) {
-  if (!id) return;
-  await api(token, "DELETE", `/api/${collection}?id=${encodeURIComponent(id)}`, 200);
-  created[collection === "family" ? "familyMembers" : collection === "life-events" ? "lifeEvents" : collection]?.push?.();
+function nativeTestPdf(pageCount = 1) {
+  assert(Number.isInteger(pageCount) && pageCount > 0 && pageCount <= 10, "Test PDF must have 1–10 pages.");
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Kids [${Array.from({ length: pageCount }, (_, index) => `${4 + index * 2} 0 R`).join(" ")}] /Count ${pageCount} >>`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  for (let index = 0; index < pageCount; index += 1) {
+    const content = `BT\n/F1 28 Tf\n72 680 Td\n(Duewise native PDF viewer smoke test - Page ${index + 1} of ${pageCount})\nTj\nET\n`;
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + index * 2} 0 R >>`);
+    objects.push(`<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}endstream`);
+  }
+  let pdf = "%PDF-1.4\n";
+  const offsets = [];
+  objects.forEach((object, index) => {
+    offsets.push(Buffer.byteLength(pdf));
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  });
+  const xrefOffset = Buffer.byteLength(pdf);
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  pdf += offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("");
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  return Buffer.from(pdf, "ascii");
+}
+
+async function prepareViewerFixtures() {
+  const state = await readState();
+  const token = await firebaseToken(state);
+  await prepareMfaSession(token, state);
+  let ready = false;
+  try {
+    // Idempotently remove only this harness's previous viewer records and GCS objects.
+    const previous = (await api(token, "GET", "/api/stream", 200)).data;
+    for (const item of previous.filter((item) => typeof item.message === "string" && new RegExp(`^${state.marker} native (image|pdf) viewer$`).test(item.message))) {
+      await api(token, "DELETE", `/api/stream?id=${encodeURIComponent(item.id)}`, 200);
+    }
+    const assets = [
+      { kind: "image", bytes: png, contentType: "image/png", extension: "png" },
+      { kind: "pdf", bytes: nativeTestPdf(3), contentType: "application/pdf", extension: "pdf" },
+    ];
+    const fixtures = [];
+    for (const asset of assets) {
+      const upload = await uploadAndVerify(token, state, "stream", asset);
+      await verifySignedRead(token, upload, false, asset.bytes);
+      const item = (await api(token, "POST", "/api/stream", 201, { message: `${state.marker} native ${asset.kind} viewer`, storagePath: upload.storagePath, fileName: upload.fileName, contentType: upload.contentType })).data;
+      created.streamItems.push(item.id);
+      fixtures.push({ id: item.id, fileName: upload.fileName, contentType: asset.contentType, byteSize: asset.bytes.length, sha256: sha256(asset.bytes), bucket: upload.bucket, storagePath: upload.storagePath });
+    }
+    const report = { uid: state.uid, fixtures, liveStorageVerified: true, readyToRemove: true, completedAt: new Date().toISOString() };
+    const path = await saveJson("native-viewer-fixtures.json", report);
+    ready = true;
+    console.log(JSON.stringify({ prepared: true, fixtures, report: path, signedUrlsRecorded: false }, null, 2));
+  } finally {
+    if (!ready) await cleanupApiRecords(token);
+  }
+}
+
+async function nativeInspect() {
+  const { nodes, serial } = nativeContext();
+  const state = await readState();
+  const emailNode = nodes().find((node) => /class="android\.widget\.EditText"/.test(node) && /password="false"/.test(node)) ?? "";
+  const currentEmail = emailNode.match(/\btext="([^"]*)"/)?.[1] ?? "";
+  const emailEntry = {
+    fieldPresent: Boolean(emailNode),
+    focused: emailNode.includes('focused="true"'),
+    characterCount: currentEmail.length,
+    expectedCharacterCount: state.email.length,
+    matchesExpected: currentEmail === state.email,
+    isEmpty: currentEmail.length === 0,
+    credentialsRecorded: false,
+  };
+  const controls = nodes().map((node) => {
+    const attribute = (name) => node.match(new RegExp(`\\b${name}="([^"]*)"`))?.[1] ?? "";
+    return {
+      kind: attribute("class").split(".").pop(),
+      text: attribute("password") === "true" || attribute("class").includes("EditText") ? "<redacted>" : attribute("text"),
+      description: attribute("content-desc"),
+      clickable: attribute("clickable"),
+      focused: attribute("focused"),
+      bounds: attribute("bounds"),
+    };
+  }).filter((control) => control.text || control.description || control.focused === "true");
+  const path = await saveJson("native-ui-inspection.json", { device: serial, emailEntry, controls, passwordOrCodeRecorded: false, capturedAt: new Date().toISOString() });
+  console.log(JSON.stringify({ device: serial, emailEntry, controls, report: path }, null, 2));
+}
+
+async function nativeViewerFixture(kind) {
+  const state = await readState();
+  const report = JSON.parse(await readFile(resolve(evidenceDir, "native-viewer-fixtures.json"), "utf8"));
+  const fixture = report.fixtures?.find((item) => report.uid === state.uid && item.contentType === (kind === "pdf" ? "application/pdf" : "image/png"));
+  assert(fixture?.storagePath?.startsWith(`users/${state.uid}/stream/`) && fixture.bucket, `Missing --prepare viewer ${kind} fixture.`);
+  assert(fixture.fileName.startsWith(state.marker), "Viewer fixture does not belong to the disposable account.");
+  return { state, fixture };
+}
+
+async function nativeViewerCheck() {
+  const kind = args.includes("--pdf") ? "pdf" : "image";
+  const { fixture } = await nativeViewerFixture(kind);
+  const { nodes, tap, waitFor, hasText, run, pause, controlState } = nativeContext();
+  await waitFor(() => hasText("YOUR PRIVATE DROP ZONE"), "native Stream fixture view before viewer test");
+  const open = async () => {
+    if (kind === "pdf") {
+      await waitFor(() => hasText(fixture.fileName), "PDF attachment row");
+      await tap((node) => node.includes('text="Open"'), "PDF attachment Open button");
+    } else {
+      await tap((node) => node.includes(`content-desc="${fixture.fileName}"`) || node.includes(`text="${fixture.fileName}"`), "image preview control");
+    }
+  };
+  await open();
+  const description = kind === "pdf" ? `${fixture.fileName}, page 1 of 3` : fixture.fileName;
+  await waitFor(() => nodes().some((node) => node.includes(`content-desc="${description}"`)), `decoded ${kind} bitmap`);
+  await waitFor(() => hasText("100%"), `${kind} fitted zoom`);
+  assert(!hasText("Couldn't open this file") && !hasText("Couldn't render this page"), "Native viewer showed decoded content and a failure simultaneously.");
+  // A real double tap must use the app's gesture handler; no ViewModel or raw screenshot substitute.
+  run("shell", "input", "tap", "540", "1100");
+  await pause(80);
+  run("shell", "input", "tap", "540", "1100");
+  await waitFor(() => hasText("200%"), `${kind} double-tap zoom to 200%`);
+  run("shell", "input", "swipe", "540", "1100", "620", "1160", "240");
+  run("shell", "input", "tap", "540", "1100");
+  await pause(80);
+  run("shell", "input", "tap", "540", "1100");
+  await waitFor(() => hasText("100%"), `${kind} double-tap reset to 100%`);
+  const pages = [];
+  const disabledBounds = [];
+  if (kind === "pdf") {
+    pages.push(1);
+    await tap((node) => node.includes('text="Next"'), "next PDF page");
+    await waitFor(() => nodes().some((node) => node.includes(`content-desc="${fixture.fileName}, page 2 of 3"`)), "decoded second PDF page");
+    pages.push(2);
+    await tap((node) => node.includes('text="Next"'), "third PDF page");
+    await waitFor(() => nodes().some((node) => node.includes(`content-desc="${fixture.fileName}, page 3 of 3"`)), "decoded third PDF page");
+    pages.push(3);
+    await waitFor(() => controlState((node) => node.includes('text="Next"'))?.enabled === false, "disabled PDF next control at the final page");
+    disabledBounds.push("last-next-disabled");
+    await tap((node) => node.includes('text="Previous"'), "previous PDF page");
+    await waitFor(() => nodes().some((node) => node.includes(`content-desc="${fixture.fileName}, page 2 of 3"`)), "decoded previous PDF page");
+    pages.push(2);
+    await tap((node) => node.includes('text="Previous"'), "first PDF page");
+    await waitFor(() => nodes().some((node) => node.includes(`content-desc="${fixture.fileName}, page 1 of 3"`)), "decoded first PDF page after reverse navigation");
+    pages.push(1);
+    await waitFor(() => controlState((node) => node.includes('text="Previous"'))?.enabled === false, "disabled PDF previous control at the first page");
+    disabledBounds.push("first-previous-disabled");
+  }
+  await tap((node) => node.includes('content-desc="Close file viewer"'), "close file viewer");
+  await waitFor(() => hasText("YOUR PRIVATE DROP ZONE"), "Stream after closing the viewer");
+  await open();
+  await waitFor(() => nodes().some((node) => node.includes(`content-desc="${description}"`)), `${kind} rendering after close and reopen`);
+  await waitFor(() => hasText("100%"), `${kind} zoom restoration to 100% after reopen`);
+  await tap((node) => node.includes('content-desc="Close file viewer"'), "close file viewer after reopen");
+  const report = { kind, fileName: fixture.fileName, byteCount: fixture.byteSize, sha256: fixture.sha256, decoded: true, zoomPercent: [100, 200, 100], dragPerformed: true, pages, disabledBounds, closedAndReopened: true, signedUrlOrContentRecorded: false, checkedAt: new Date().toISOString() };
+  const path = await saveJson(`native-${kind}-viewer.json`, report);
+  console.log(JSON.stringify({ ...report, report: path }, null, 2));
+}
+
+async function nativeInvalidFileCheck() {
+  const { state, fixture } = await nativeViewerFixture("image");
+  const corrupt = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP8z8DAwMDAxMDAwMAAAAwAAf8B9pQAAAAASUVORK5CYII=", "base64");
+  const object = getStorage(adminApp()).bucket(fixture.bucket).file(fixture.storagePath);
+  const [original] = await object.download();
+  assert(sha256(original) === fixture.sha256, "Original native image no longer matches the verified upload; refusing invalid-file test.");
+  const { nodes, tap, waitFor, hasText } = nativeContext();
+  let errorShown = false;
+  let retryFailed = false;
+  let repaired = false;
+  try {
+    await object.save(corrupt, { metadata: { contentType: "image/png" } });
+    await waitFor(() => hasText("YOUR PRIVATE DROP ZONE"), "Stream before damaged-file test");
+    await tap((node) => node.includes(`content-desc="${fixture.fileName}"`) || node.includes(`text="${fixture.fileName}"`), "damaged image fixture control");
+    await waitFor(() => hasText("Couldn't open this file"), "visible damaged-file failure");
+    assert(nodes().some((node) => /incomplete, damaged, or unsupported|could not be decoded completely/.test(node)), "Damaged image did not produce an actionable decode error.");
+    errorShown = true;
+    await tap((node) => node.includes('text="Try again"'), "damaged-file retry while still corrupt");
+    await waitFor(() => hasText("Couldn't open this file"), "damaged-file retry failure");
+    retryFailed = true;
+    await object.save(original, { metadata: { contentType: "image/png", cacheControl: "private, max-age=0, no-cache" } });
+    repaired = true;
+    await tap((node) => node.includes('text="Try again"'), "damaged-file retry after restoring valid bytes");
+    await waitFor(() => nodes().some((node) => node.includes(`content-desc="${fixture.fileName}"`)), "decoded repaired image after retry");
+    await waitFor(() => hasText("100%"), "repaired image ready");
+    await tap((node) => node.includes('content-desc="Close file viewer"'), "close repaired image");
+  } finally {
+    if (!repaired) await object.save(original, { metadata: { contentType: "image/png", cacheControl: "private, max-age=0, no-cache" } });
+  }
+  const [restored] = await object.download();
+  assert(sha256(restored) === fixture.sha256, "Damaged native image fixture was not restored.");
+  const report = { uid: state.uid, fileName: fixture.fileName, errorShown, retryFailed, repairedAndRendered: true, restoredSha256: sha256(restored), signedUrlOrContentRecorded: false, checkedAt: new Date().toISOString() };
+  const path = await saveJson("native-damaged-file-recovery.json", report);
+  console.log(JSON.stringify({ ...report, report: path }, null, 2));
+}
+
+function externalActivity(run) {
+  const output = run("shell", "dumpsys", "activity", "activities");
+  const line = output.split("\n").findLast((item) => item.includes("topResumedActivity=")) ?? output.split("\n").findLast((item) => item.includes("mResumedActivity"));
+  const match = line?.match(/\b([a-zA-Z][\w]*(?:\.[\w]+)+)\/([.\w$]+)/);
+  return match ? { packageName: match[1], activityName: match[2] } : null;
+}
+
+async function nativeExternalFileCheck() {
+  const kind = args.includes("--pdf") ? "pdf" : "image";
+  const { fixture } = await nativeViewerFixture(kind);
+  const { nodes, run, tap, pause, waitFor, hasText } = nativeContext();
+  await waitFor(() => hasText("YOUR PRIVATE DROP ZONE"), "Stream before external file test");
+  if (kind === "pdf") {
+    await waitFor(() => hasText(fixture.fileName), "PDF attachment before external file test");
+    await tap((node) => node.includes('text="Open"'), "PDF attachment Open button");
+  } else {
+    await tap((node) => node.includes(`content-desc="${fixture.fileName}"`) || node.includes(`text="${fixture.fileName}"`), "image attachment preview");
+  }
+  const description = kind === "pdf" ? `${fixture.fileName}, page 1 of 3` : fixture.fileName;
+  await waitFor(() => nodes().some((node) => node.includes(`content-desc="${description}"`)), `decoded ${kind} before external handoff`);
+  const handoff = await tap((node) => node.includes('content-desc="Open in another app"'), "private external handoff");
+  await pause(600);
+  let receivedBy;
+  let unavailableMessage = false;
+  await waitFor(() => {
+    receivedBy = externalActivity(run);
+    unavailableMessage = hasText("No installed app can open this file type.");
+    return (receivedBy && receivedBy.packageName !== "com.duewise.app") || unavailableMessage;
+  }, "external viewer activity or explicit unavailable-handler feedback");
+  const handlerLaunched = Boolean(receivedBy && receivedBy.packageName !== "com.duewise.app");
+  run("shell", "input", "keyevent", "KEYCODE_BACK");
+  await pause(500);
+  await waitFor(() => hasText("FILE PREVIEW") || hasText("YOUR PRIVATE DROP ZONE"), "return from external file activity");
+  if (nodes().some((node) => node.includes('content-desc="Close file viewer"'))) {
+    await tap((node) => node.includes('content-desc="Close file viewer"'), "close viewer after external handoff");
+  }
+  const report = {
+    kind,
+    decodedBeforeHandoff: true,
+    privateCopyRequested: true,
+    handoffCoordinates: { x: handoff.x, y: handoff.y },
+    handlerLaunched,
+    receivingActivity: handlerLaunched ? receivedBy : null,
+    unavailableHandlerFeedbackVisible: unavailableMessage,
+    returnedToDuewise: true,
+    uriOrDownloadedContentRecorded: false,
+    checkedAt: new Date().toISOString(),
+  };
+  const path = await saveJson(`native-external-${kind}.json`, report);
+  console.log(JSON.stringify({ ...report, report: path }, null, 2));
+}
+
+async function nativeTap() {
+  const index = args.indexOf("--text");
+  const text = index >= 0 ? args[index + 1] : undefined;
+  assert(typeof text === "string" && text && !text.includes('"'), "Use --text with a visible native control label.");
+  const { tap, serial } = nativeContext();
+  const escapedText = xmlAttribute(text);
+  const hit = await tap((node) => node.includes(`text="${escapedText}"`) || node.includes(`content-desc="${escapedText}"`), "requested control");
+  console.log(JSON.stringify({ action: "tap", target: text, device: serial, hit }));
+}
+
+async function nativeAssertText() {
+  const index = args.indexOf("--text");
+  const text = index >= 0 ? args[index + 1] : undefined;
+  assert(typeof text === "string" && text && !text.includes('"'), "Use --text with an expected native label.");
+  const { hasText, waitFor, nodes, serial } = nativeContext();
+  await waitFor(() => hasText(text), `native text ${text}`);
+  console.log(JSON.stringify({ assert: "text-visible", text, device: serial, bounds: nodes().filter((node) => node.includes(`text="${xmlAttribute(text)}"`)).map((node) => node.match(/bounds="[^"]+"/)?.[0]) }));
+}
+
+async function nativeWrongCodeCheck() {
+  const state = await readState();
+  assert(state.totpSecret, "Wrong-code testing requires an enrolled disposable account.");
+  const { hasText, waitFor } = nativeContext();
+  args.push("--invalid");
+  try { await nativeMfaType(); } finally { args.pop(); }
+  await waitFor(() => hasText("That code didn't match. Check your authenticator app and try again."), "explicit wrong-code feedback");
+  assert(!hasText("Tasks"), "A wrong one-time code reached the authenticated workspace before correction.");
+  await nativeMfaType();
+  await waitFor(() => hasText("Tasks") && !hasText("Authenticator code"), "successful genuine OTP retry");
+  const report = { uid: state.uid, wrongCodeRejected: true, workspaceOpenedBeforeCorrection: false, validRetryAccepted: true, credentialsOrCodeRecorded: false, completedAt: new Date().toISOString() };
+  const path = await saveJson("native-wrong-code.json", report);
+  console.log(JSON.stringify({ ...report, report: path }, null, 2));
 }
 
 async function cleanupApiRecords(token) {
@@ -348,17 +827,36 @@ async function cleanupApiRecords(token) {
   }
 }
 
+async function prepareMfaSession(token, state) {
+  if (!state.mfaEnrolledAt) return false;
+  assert(typeof state.totpSecret === "string", "The enrolled disposable account is missing its private TOTP state.");
+  const response = await fetch(`${baseUrl}/api/mfa/verify`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ code: generateTotpCode(state.totpSecret), rememberDevice: true }),
+  });
+  const body = await response.json();
+  const record = { method: "POST", path: "/api/mfa/verify (disposable harness)", status: response.status, ...summarizeBody(body) };
+  results.push(record);
+  console.log(JSON.stringify(record));
+  assert(response.status === 200 && body?.data?.verified === true, "The disposable harness could not establish a genuine MFA session.");
+  mfaCookies = (response.headers.getSetCookie?.() ?? []).filter((cookie) => cookie.startsWith("duewise_mfa_trusted=")).map((cookie) => cookie.split(";", 1)[0]).join("; ");
+  assert(mfaCookies, "The disposable harness did not receive a trusted-device cookie.");
+  return true;
+}
+
 async function smoke() {
   const state = await readState();
   const token = await firebaseToken(state);
+  const enrolled = await prepareMfaSession(token, state);
   const db = getFirestore(adminApp());
   await mkdir(evidenceDir, { recursive: true, mode: 0o700 });
   try {
     await api(null, "GET", "/api/tasks", 401);
     await api("invalid-smoke-token", "GET", "/api/tasks", 401);
     const mfa = (await api(token, "GET", "/api/mfa/status", 200)).data;
-    assert(mfa.enabled === false && mfa.verified === true, "Disposable account is not naturally MFA-not-enrolled");
-    results.push({ check: "mfa", enabled: false, verified: true });
+    assert(mfa.enabled === enrolled && mfa.verified === true, "Disposable account MFA state does not match its genuine enrollment/session state.");
+    results.push({ check: "mfa", enabled: enrolled, verified: true, genuineSessionEstablished: true });
     await api(token, "POST", "/api/me", 200);
 
     const taskTitle = `${state.marker} recurring task`;
@@ -576,12 +1074,12 @@ async function cleanup() {
   console.log("Private credential file removed.");
 }
 
-if (!command || !["provision", "rotate-password", "smoke", "snapshot", "mfa-enroll", "native-sign-in", "native-mfa-type", "invalidate-user", "cleanup"].includes(command)) {
-  console.error("Usage: node scripts/android-live-smoke.mjs provision | rotate-password | smoke --base URL [--strict] | snapshot --base URL | mfa-enroll --base http://localhost:3000 | native-sign-in --device SERIAL | native-mfa-type --device SERIAL [--invalid] | invalidate-user | cleanup");
+if (!command || !["provision", "rotate-password", "smoke", "snapshot", "mfa-enroll", "prepare-viewer-fixtures", "native-sign-in", "native-mfa-type", "native-wrong-code-check", "native-session-check", "production-viewer-check", "native-tap", "native-assert-text", "native-inspect", "native-viewer-check", "native-invalid-file-check", "native-external-file-check", "invalidate-user", "cleanup"].includes(command)) {
+  console.error("Usage: node scripts/android-live-smoke.mjs provision | rotate-password | smoke --base URL [--strict] | snapshot --base URL | mfa-enroll --base URL | prepare-viewer-fixtures --base URL | native-sign-in --device SERIAL | native-mfa-type --device SERIAL [--invalid] | native-wrong-code-check --device SERIAL | native-session-check --device SERIAL [--restart] | production-viewer-check --base URL | native-viewer-check --device SERIAL [--pdf] | native-invalid-file-check --device SERIAL | native-external-file-check --device SERIAL [--pdf] | native-tap --device SERIAL --text LABEL | native-assert-text --device SERIAL --text LABEL | invalidate-user | cleanup");
   process.exit(2);
 }
 
-const actions = { provision, "rotate-password": rotatePassword, smoke, snapshot, "mfa-enroll": mfaEnroll, "native-sign-in": nativeSignIn, "native-mfa-type": nativeMfaType, "invalidate-user": invalidateUser, cleanup };
+const actions = { provision, "rotate-password": rotatePassword, smoke, snapshot, "mfa-enroll": mfaEnroll, "prepare-viewer-fixtures": prepareViewerFixtures, "native-sign-in": nativeSignIn, "native-mfa-type": nativeMfaType, "native-wrong-code-check": nativeWrongCodeCheck, "native-session-check": nativeSessionCheck, "production-viewer-check": productionViewerCheck, "native-tap": nativeTap, "native-assert-text": nativeAssertText, "native-inspect": nativeInspect, "native-viewer-check": nativeViewerCheck, "native-invalid-file-check": nativeInvalidFileCheck, "native-external-file-check": nativeExternalFileCheck, "invalidate-user": invalidateUser, cleanup };
 actions[command]().catch(async (error) => {
   console.error(error?.message ?? String(error));
   process.exitCode = 1;

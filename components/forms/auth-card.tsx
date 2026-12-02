@@ -12,6 +12,7 @@ import { CalendarClock, FileText, ShieldCheck, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { AndroidDownloadLink } from "@/components/cards/mobile-app-card";
 import { Button } from "@/components/ui/button";
 import { DuewiseLogo } from "@/components/ui/duewise-logo";
 import { Input, Label } from "@/components/ui/input";
@@ -295,6 +296,12 @@ export function AuthCard({ mode }: { mode: "login" | "signup" }) {
                   {signup ? "Log in" : "Create one"}
                 </Link>
               </p>
+
+              <div className="mt-7 rounded-2xl border border-line bg-panel/45 p-4 text-center">
+                <p className="mb-3 text-sm font-semibold text-ink">Take Duewise with you</p>
+                <AndroidDownloadLink className="w-full" />
+                <p className="mt-2.5 text-xs leading-5 text-muted">Open the downloaded file to install. If Android asks you to confirm, tap Install anyway.</p>
+              </div>
             </div>
           )}
         </div>

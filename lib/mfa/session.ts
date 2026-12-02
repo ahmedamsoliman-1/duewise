@@ -42,10 +42,14 @@ export function verifyMfaSessionToken(token: string | undefined, uid: string) {
   }
 }
 
+export function hasTrustedDevice(request: NextRequest, uid: string) {
+  return verifyMfaSessionToken(request.cookies.get(trustedDeviceCookieName)?.value, uid);
+}
+
 export function hasValidMfaSession(request: NextRequest, uid: string) {
   return (
     verifyMfaSessionToken(request.cookies.get(mfaCookieName)?.value, uid) ||
-    verifyMfaSessionToken(request.cookies.get(trustedDeviceCookieName)?.value, uid)
+    hasTrustedDevice(request, uid)
   );
 }
 

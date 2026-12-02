@@ -6,11 +6,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -64,6 +68,7 @@ import androidx.navigation.compose.rememberNavController
 import com.duewise.app.data.auth.Session
 import com.duewise.app.data.model.ResourceKind
 import com.duewise.app.ui.auth.MfaScreen
+import com.duewise.app.ui.auth.MfaStatusErrorScreen
 import com.duewise.app.ui.auth.SignedOutScreen
 import com.duewise.app.ui.components.AmbientBackground
 import com.duewise.app.ui.components.DuewiseCard
@@ -73,6 +78,8 @@ import com.duewise.app.ui.components.LoadingState
 import com.duewise.app.ui.components.ScreenHeader
 import com.duewise.app.ui.components.SecondaryButton
 import com.duewise.app.ui.dashboard.DashboardScreen
+import com.duewise.app.ui.files.FileViewer
+import com.duewise.app.ui.files.FileViewerTarget
 import com.duewise.app.ui.profile.ProfileScreen
 import com.duewise.app.ui.resources.ResourceScreen
 import com.duewise.app.ui.settings.SettingsScreen
@@ -114,10 +121,14 @@ fun DuewiseNavigation(state: AppUiState, viewModel: AppViewModel, onExport: () -
     Box(Modifier.fillMaxSize()) {
         AmbientBackground()
         when (state.session) {
-            Session.Loading -> LoadingState()
-            Session.SignedOut, Session.Expired -> SignedOutScreen(state, viewModel)
-            is Session.MfaRequired -> MfaScreen(state, viewModel)
-            is Session.SignedIn -> SignedInShell(state, viewModel, snackbar, onExport)
+            Session.Loading -> Box(Modifier.fillMaxSize().safeDrawingPadding()) { LoadingState() }
+            Session.SignedOut, Session.Expired -> Box(Modifier.fillMaxSize().safeDrawingPadding()) { SignedOutScreen(state, viewModel) }
+            is Session.MfaRequired -> Box(Modifier.fillMaxSize().safeDrawingPadding()) { MfaScreen(state, viewModel) }
+            is Session.SignedIn -> when {
+                state.sessionCheckFailed -> Box(Modifier.fillMaxSize().safeDrawingPadding()) { MfaStatusErrorScreen(state, viewModel) }
+                !state.loaded -> Box(Modifier.fillMaxSize().safeDrawingPadding()) { LoadingState() }
+                else -> SignedInShell(state, viewModel, snackbar, onExport)
+            }
         }
         if (state.session !is Session.SignedIn) {
             SnackbarHost(snackbar, modifier = Modifier.align(Alignment.BottomCenter).safeDrawingPadding())
@@ -151,6 +162,7 @@ private fun SignedInShell(state: AppUiState, viewModel: AppViewModel, snackbar: 
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: Routes.DASHBOARD
     var moreOpen by remember { mutableStateOf(false) }
+    var viewerTarget by remember { mutableStateOf<FileViewerTarget?>(null) }
     val scope = rememberCoroutineScope()
     val uriHandler = LocalUriHandler.current
 
@@ -167,6 +179,11 @@ private fun SignedInShell(state: AppUiState, viewModel: AppViewModel, snackbar: 
         }
     }
     fun openFile(path: String, download: Boolean) {
+        if (!download) {
+            moreOpen = false
+            viewerTarget = FileViewerTarget(path = path)
+            return
+        }
         scope.launch {
             try {
                 val url = viewModel.resolveSignedUrl(path, download)
@@ -209,7 +226,12 @@ private fun SignedInShell(state: AppUiState, viewModel: AppViewModel, snackbar: 
         NavHost(
             navController = navController,
             startDestination = Routes.DASHBOARD,
-            modifier = Modifier.fillMaxSize().padding(padding),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                // Content stays clear of status bars/cutouts; backgrounds still draw behind them.
+                // The bottom navigation and resource FAB handle their own system-bar insets.
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
         ) {
             composable(Routes.DASHBOARD) { DashboardScreen(state, state.refreshing, viewModel::refreshAll, viewModel::refreshDashboard, ::navigate) }
             composable(Routes.STREAM) { StreamScreen(state, viewModel, ::openFile) }
@@ -253,6 +275,12 @@ private fun SignedInShell(state: AppUiState, viewModel: AppViewModel, snackbar: 
             state = state,
             onDismiss = { moreOpen = false },
             onNavigate = ::navigate,
+        )
+    }
+    viewerTarget?.let { target ->
+        FileViewer(
+            target = target,
+            onClose = { viewerTarget = null },
         )
     }
 }
