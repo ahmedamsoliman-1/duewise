@@ -1,7 +1,7 @@
 ---
 title: Duewise mobile companion
 tags: [project, duewise, android, firebase]
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 
 # Duewise mobile companion
@@ -28,3 +28,16 @@ updated: 2026-12-01
 - The unrelated process on port 3000 belongs to `forum-one/server`, not Duewise, and was left untouched. Earlier attempts to call the Duewise BFF on that port and the resulting 404 were not production results. A bare npm command initially failed because `env node` resolved an incompatible executable; using the directory of `node -p process.execPath` first in PATH fixed the runner without changing application code.
 - **Still unreleased on production:** the live website download route still serves 1.0.0 (3,102,518 bytes; SHA-256 `4ffdeb5b76fcce195e3471b2b7ca067535dd150f8aa71c75db71e563eb474772`), and the new BFF repairs are not public yet. Live responses carried Vercel headers during this check, so earlier Firebase-Hosting wording is not a verified provider statement. No Git commit/push or production website/Hosting deployment occurred. Await explicit owner approval, deploy through the established production path, then run the anonymous final download checker and strict production BFF smoke with a new disposable account and cleanup.
 - Limits: native push and admin parity remain unavailable; Google device-account sign-in remains untested, password-protected PDFs are not supported, and native screenshots are intentionally black under `FLAG_SECURE`. Immediate trusted-cookie restarts passed; a full 30-day period was not observed. No customer secrets, signing credentials, TOTP material, signed URLs, or file URIs belong in this notebook.
+
+## 2026-12-02 — Live status re-check
+- Production `https://duewise.aamsdn.space/api/app-download/android` still serves 1.0.0 (3,102,518 bytes, SHA-256 `4ffdeb...4772`, `x-duewise-app-version: 1.0.0`), served by Vercel. The website build in production is `d085040` (PR #1 merge of the base mobile companion work).
+- The 1.0.1 release commit `bd4492b` exists only on `origin/development` (1 ahead / 1 behind `origin/main`, the behind being the merge commit). Local `main` is stale (behind 3). No PR for development→main was verifiable because `gh` is unauthenticated. Local signed APK on disk still matches the reviewed 1.0.1 hash `921744d2...e877`.
+- Net: mobile 1.0.1 is built, signed, privately published and fully verified, but unreleased to users; unblocking requires merging `development` to `main` and deploying, then rerunning `scripts/verify-android-download.mjs` and the production `--strict` BFF smoke with a disposable account.
+
+## 2026-12-02 — Root cause of the status-bar overlap report
+- Cause in 1.0.0 (live): `enableEdgeToEdge()` plus `Scaffold(contentWindowInsets = 0)` but no top inset padding on `NavHost`, and no `safeDrawingPadding` on the sign-in/MFA/loading boxes. Screen headers therefore draw under the Android status bar/cutout on API 35/36.
+- Fixed in `bd4492b` (1.0.1), not a separate commit: `DuewiseNavigation.kt:234` adds `.windowInsetsPadding(WindowInsets.safeDrawing.only(Top + Horizontal))` to the NavHost, and the auth/loading boxes plus `FileViewer` get `safeDrawingPadding()`. Confirmed the shipped 1.0.1 APK contains it via R8 `mapping.txt` line 234 (`getSafeDrawing`).
+- The regression persisted for users only because the website still serves 1.0.0; the fix has never been merged to `main` or deployed. The fix was buried in a commit titled "bump Android version to 1.0.1 and enhance MFA security", and the 1.0.1 verification record never explicitly checked status-bar clearance, so it went unnoticed.
+
+## 2026-12-02 — Companion pattern generalized
+- The Duewise native-companion pattern (native Kotlin/Compose parity, auth/MFA support, insets rules, in-app media viewer, deliberate direct-APK release channel, verification gates) is distilled into a reusable, platform-agnostic prompt at `docs/native-android-companion-prompt.md` with {{PLACEHOLDER}} tokens. The user confirmed the app is now built, served, and working as expected.

@@ -2,6 +2,16 @@
 
 Duewise is a single Next.js Backend-for-Frontend app for personal life admin and life history: deadlines, documents, subscriptions, inventory, family members, life events, dashboard aggregation, and timeline aggregation.
 
+## Family vault
+
+`/family` is the Family Vault: one hub for documents and life events belonging to you and your family members. Its interactive D3 tree (pan/zoom, collapsible branches, expiry colours) joins `documents` and `lifeEvents` to `familyMembers` client-side through the existing `familyMemberId` field, so no extra schema is required. `__self__` documents appear under “Me”; missing or deleted-member references remain reachable under “Unassigned”. Clicking a person or item opens a dossier with document previews and private-file downloads through the existing signed-URL routes. Documents expiring within 60 days are highlighted amber and expired ones red.
+
+The reusable tree join/expiry logic is covered with:
+
+```bash
+npm run test:family-vault
+```
+
 ## Stack
 
 - Next.js App Router and TypeScript
