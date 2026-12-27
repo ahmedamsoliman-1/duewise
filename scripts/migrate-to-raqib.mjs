@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const require = createRequire(resolve(root, "package.json"));
 const admin = require("firebase-admin");
+const { getFirestore } = require("firebase-admin/firestore");
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(`--${name}`);
@@ -214,7 +215,10 @@ async function main() {
   const legacy = oldApp(oldEnv);
   const raqib = newApp(newEnv);
   const oldDb = admin.firestore(legacy);
-  const newDb = admin.firestore(raqib, NEW_DB);
+  // Namespaced admin.firestore() ignores a second argument, so the database ID
+  // must go through the modular getFirestore() — otherwise every write lands in
+  // (default) and a missing target database fails silently instead of loudly.
+  const newDb = getFirestore(raqib, NEW_DB);
   const oldAuth = admin.auth(legacy);
   const newAuth = admin.auth(raqib);
   const oldBucket = admin.storage(legacy).bucket(oldEnv.GCP_STORAGE_BUCKET ?? oldEnv.FIREBASE_STORAGE_BUCKET);

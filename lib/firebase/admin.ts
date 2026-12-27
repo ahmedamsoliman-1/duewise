@@ -10,12 +10,15 @@ function getPrivateKey() {
 }
 
 /**
- * One identity project (`aamsdn-space`) with per-app Firestore databases.
- * Duewise's app data lives in the `duewise` database; raqib's directory lives
- * in the default database under its own prefix and is never read here.
+ * One identity project (`aamsdn-space`). Duewise's app data lives in the
+ * `(default)` Firestore database under the `users/` tree; raqib's directory
+ * shares that database but keeps to its `raqib_*` collections, so the two never
+ * overlap. A dedicated `duewise` database cannot be created until the project
+ * has billing (Firestore answers `databases.create` with 403 billing required),
+ * which is why the default database is the target.
  *
- * `FIREBASE_DATABASE_ID` defaults to `duewise` so an accidental deploy cannot
- * point Duewise at the default database.
+ * `FIREBASE_DATABASE_ID` therefore defaults to `(default)`; pointing it at a
+ * database that does not exist makes every read fail with `5 NOT_FOUND`.
  */
 export function getAdminApp() {
   if (getApps().length) return getApps()[0];
@@ -37,8 +40,9 @@ export function getAdminApp() {
 export const adminAuth = () => getAuth(getAdminApp());
 
 export const adminDb = () => {
-  const databaseId = (process.env.FIREBASE_DATABASE_ID ?? "duewise").trim() || "duewise";
-  return databaseId === "(default)" ? getFirestore(getAdminApp()) : getFirestore(getAdminApp(), databaseId);
+  const databaseId = (process.env.FIREBASE_DATABASE_ID ?? "").trim();
+  if (!databaseId || databaseId === "(default)") return getFirestore(getAdminApp());
+  return getFirestore(getAdminApp(), databaseId);
 };
 
 export const adminMessaging = () => getMessaging(getAdminApp());

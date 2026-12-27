@@ -13,7 +13,7 @@ Status legend: ✅ done in this repo · ⬜ one-time step for the owner (Admin U
 | Web sign-in | Firebase client SDK, email+Google popups, app TOTP MFA | raqib SSO: redirect to `auth.aamsdn.space`, `.aamsdn.space` cookie resolved via `/v1/session` |
 | Native sign-in | Firebase Auth ID tokens | raqib OAuth authorization code + PKCE (`duewise-android`), Custom Tabs, App Link callback |
 | BFF auth | `adminAuth().verifyIdToken()` + app MFA gate | `/v1/session` (cookie) or `GET /v3/user` (bearer via `duewise-web`) |
-| Firestore | `aamsdn-duewise` project, `(default)` database | `aamsdn-space` project, **`duewise` database** (`FIREBASE_DATABASE_ID`) |
+| Firestore | `aamsdn-duewise` project, `(default)` database | `aamsdn-space` project, `(default)` database under `users/…` (raqib's directory stays in `raqib_*` collections) |
 | File storage | Own GCS bucket `aams-due-wise-1` with signed URLs | raqib central storage (`storage.aamsdn.space`), keys under `users/…`, prefix `products/duewise/` |
 | Admin console | Local `/admin` reading all Auth users | raqib Admin (`admin.aamsdn.space/products/duewise`); `/admin` redirects there |
 | Legal & banners | (n/a) | `/legal/terms`, `/legal/privacy`, `/legal/about` render raqib-published documents; Admin Portal banners render in the app shell and on the sign-in card |
@@ -36,7 +36,7 @@ RAQIB_STORAGE_CLIENT_ID=duewise-storage
 RAQIB_STORAGE_CLIENT_SECRET=rq_app_…
 
 FIREBASE_PROJECT_ID=aamsdn-space
-FIREBASE_DATABASE_ID=duewise            # app data; raqib's directory is the (default) database
+FIREBASE_DATABASE_ID=(default)         # app data lives under users/; raqib's directory is the raqib_* collections
 FIREBASE_CLIENT_EMAIL=…
 FIREBASE_PRIVATE_KEY=…                  # a DUEWISE service account, not raqib's
 
@@ -78,8 +78,9 @@ The legacy `aamsdn-duewise` credentials were kept out of git in `.env.legacy`
 
 ### Firebase console (`aamsdn-space` project)
 
-- ⬜ A **Duewise service account** with access to the `duewise` Firestore database
-  (don't reuse raqib's key) → put its key in `FIREBASE_CLIENT_EMAIL`/`FIREBASE_PRIVATE_KEY`.
+- ⬜ A **Duewise service account** with access to the `(default)` Firestore database
+  in `aamsdn-space` (don't reuse raqib's key) → put its key in
+  `FIREBASE_CLIENT_EMAIL`/`FIREBASE_PRIVATE_KEY`.
 - ⬜ A **Web app** registered in that project for Cloud Messaging → fill
   `NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID`, `NEXT_PUBLIC_FIREBASE_APP_ID`, and the
   VAPID key for `NEXT_PUBLIC_FIREBASE_VAPID_KEY`.
@@ -115,6 +116,17 @@ node scripts/migrate-to-raqib.mjs --apply    # Firestore subtree copied ✅
 4 subscriptions, 2 inventory items, 10 family members, 5 life events, 11 stream items.
 `gs://…` references were rewritten to `raqib:users/<uid>/…` and app-level MFA secrets
 were dropped (MFA is raqib's now).
+
+> **Correction (post-mortem).** The original run used the namespaced
+> `admin.firestore(app, id)` call, which silently ignores the database ID, so the
+> subtree above landed in `aamsdn-space/(default)` under `users/<uid>`, not in a
+> `duewise` database — and a dedicated database cannot be created anyway: Firestore
+> answers `databases.create` with *403 billing required* until the project has
+> billing. That mismatch made every `/api/*` route return `5 NOT_FOUND` after the
+> cut-over. The app now targets `(default)` (`FIREBASE_DATABASE_ID=(default)`);
+> raqib's directory keeps to its `raqib_*` collections, so the two never overlap.
+> The script was fixed to pass the database ID through the modular
+> `getFirestore(app, id)`, which fails loudly when the target does not exist.
 
 - ⬜ **File bytes** — after the storage config/grant exist, run
   `node scripts/migrate-to-raqib.mjs --apply --files` to copy the 59 objects
