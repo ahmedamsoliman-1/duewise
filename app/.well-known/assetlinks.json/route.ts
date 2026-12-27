@@ -8,9 +8,9 @@ export const dynamic = "force-dynamic";
  *
  * The fingerprint list is public (it identifies the signer, not a secret).
  * Set DUEWISE_ANDROID_CERT_SHA256 to a comma-separated list when rotating the
- * release key; the default is the 1.0.x release certificate.
+ * release key; the default is the 1.1.0 release certificate.
  */
-const DEFAULT_SHA256 = "CE:19:E0:E9:64:CE:8C:B7:3B:C1:67:5A:E4:4F:4E:9B:78:94:A0:DA:EB:14:1C:C1:B2:DE:9F:BD:29:87:3A:E4";
+const DEFAULT_SHA256 = "7F:44:09:AB:0A:93:9F:4B:63:B7:40:06:ED:86:15:18:A6:1A:34:A8:78:1E:75:0C:B2:2E:99:AF:AA:24:ED:A5";
 
 export function GET() {
   const fingerprints = (process.env.DUEWISE_ANDROID_CERT_SHA256 ?? DEFAULT_SHA256)

@@ -96,7 +96,7 @@ The legacy `aamsdn-duewise` credentials were kept out of git in `.env.legacy`
 | Secret | Value |
 |---|---|
 | `RAFF_PUBLISH_TOKEN` | Raff publish token |
-| `DUEWISE_ANDROID_KEYSTORE_BASE64` | base64 of the release keystore (`base64 -i duewise-release.keystore`) |
+| `DUEWISE_ANDROID_KEYSTORE_BASE64` | base64 of `android/keystore/duewise-release.keystore` (single line) |
 | `DUEWISE_STORE_PASSWORD` | keystore password |
 | `DUEWISE_KEY_ALIAS` | key alias |
 | `DUEWISE_KEY_PASSWORD` | key password |

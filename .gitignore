@@ -11,3 +11,5 @@ storage-debug.log
 
 temp/
 .env.legacy
+.GH.env
+.Vercel.env
