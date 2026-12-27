@@ -10,14 +10,14 @@
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "test:family-vault": "tsx --test components/family/tree-model.test.ts",
-    "publish:android-release": "node scripts/publish-android-release.mjs",
     "verify:android-download": "node scripts/verify-android-download.mjs",
-    "test:mobile-contracts": "node --test scripts/mobile-contracts.test.mjs"
+    "test:mobile-contracts": "node --test scripts/mobile-contracts.test.mjs",
+    "publish:android": "node scripts/publish-mobile.mjs",
+    "migrate:raqib": "node scripts/migrate-to-raqib.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.1.1",
     "@sentry/nextjs": "^11.28.0",
-    "@types/qrcode": "^1.5.6",
     "clsx": "^2.1.1",
     "d3-hierarchy": "^3.1.3",
     "d3-shape": "^3.2.1",
@@ -26,10 +26,10 @@
     "firebase-admin": "^13.4.0",
     "lucide-react": "^0.468.0",
     "next": "^15.3.4",
-    "qrcode": "^1.5.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-hook-form": "^7.59.0",
+    "react-markdown": "^10.1.0",
     "redis": "^6.1.0",
     "tailwind-merge": "^3.3.1",
     "zod": "^3.25.67"

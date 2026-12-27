@@ -5,9 +5,8 @@ import kotlinx.serialization.json.JsonElement
 import retrofit2.http.*
 
 /**
- * Mirrors the web BFF 1:1. Firebase ID tokens minted by the native SDK pass the
- * exact same `adminAuth().verifyIdToken()` checks the web client already uses.
- * MFA session cookies ride OkHttp's CookieJar.
+ * Mirrors the web BFF 1:1. Requests carry a raqib OAuth access token; the BFF
+ * validates it with raqib's `/v3/user` before touching user data.
  */
 interface DuewiseApi {
 
@@ -59,13 +58,10 @@ interface DuewiseApi {
     @GET("api/settings/options") suspend fun options(): Envelope<WorkspaceOptions>
     @PATCH("api/settings/options") suspend fun updateOptions(@Body body: JsonElement): Envelope<WorkspaceOptions>
 
-    @GET("api/mfa/status") suspend fun mfaStatus(): Envelope<MfaStatusDto>
-    @POST("api/mfa/verify") suspend fun mfaVerify(@Body body: JsonElement): Envelope<JsonElement>
-    @DELETE("api/mfa/session") suspend fun mfaSignOut(): JsonElement
-
     @GET("api/notifications/preferences") suspend fun notificationPreferences(): Envelope<NotificationsPrefs>
     @PATCH("api/notifications/preferences") suspend fun updateNotificationPreferences(@Body body: JsonElement): Envelope<NotificationsPrefs>
 
+    @POST("api/storage/complete") suspend fun completeUpload(@Body body: JsonElement): Envelope<JsonElement>
     @POST("api/storage/read-url") suspend fun storageReadUrl(@Body body: JsonElement): Envelope<SignedUrlDto>
     @POST("api/storage/download-url") suspend fun storageDownloadUrl(@Body body: JsonElement): Envelope<SignedUrlDto>
 

@@ -1,27 +1,19 @@
 package com.duewise.app.data.auth
 
 import android.content.Context
-import androidx.credentials.CredentialManager
-import androidx.credentials.CustomCredential
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.GetCredentialResponse
+import android.net.Uri
+import androidx.browser.customtabs.CustomTabsIntent
 import com.duewise.app.BuildConfig
 import com.duewise.app.data.api.ApiException
 import com.duewise.app.data.api.DuewiseApi
-import com.duewise.app.data.api.MfaCookieStore
-import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
-import com.duewise.app.domain.friendlyApiError
-import com.google.firebase.auth.*
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.tasks.await
 import retrofit2.HttpException
-import java.util.concurrent.atomic.AtomicLong
 
 data class AuthUser(
     val uid: String,
@@ -35,7 +27,6 @@ sealed interface Session {
     data object SignedOut : Session
     data object Expired : Session
     data class SignedIn(val user: AuthUser) : Session
-    data class MfaRequired(val user: AuthUser) : Session
 }
 
 val previewUser = AuthUser(
@@ -45,166 +36,149 @@ val previewUser = AuthUser(
     photoUrl = null,
 )
 
-internal data class AuthRequestMarker(val uid: String, val revision: Long)
+internal data class AuthRequestMarker(val uid: String, val accessToken: String)
 
+/**
+ * raqib sign-in for the Android app.
+ *
+ * The app opens the system browser (Custom Tabs) at raqib's OAuth authorize
+ * endpoint with PKCE, and receives `duewise://auth/callback`. It never embeds a
+ * webview, never sees the password, and never stores a Firebase credential.
+ * MFA, Google, invitations and membership checks all happen on raqib's pages.
+ */
 @Singleton
 class AuthRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val api: DuewiseApi,
-    private val cookies: MfaCookieStore,
+    private val store: RaqibSessionStore,
 ) {
-    val firebaseSupported: Boolean = BuildConfig.FIREBASE_ENABLED
-    val googleSupported: Boolean get() = firebaseSupported && BuildConfig.GOOGLE_WEB_CLIENT_ID.isNotBlank()
+    val authEnabled: Boolean = BuildConfig.AUTH_ENABLED
 
     private val mutableSession = MutableStateFlow<Session>(Session.Loading)
     val session: StateFlow<Session> = mutableSession.asStateFlow()
-    private val authRevision = AtomicLong()
-
-    private fun firebase(): FirebaseAuth = FirebaseAuth.getInstance()
 
     init {
-        if (!firebaseSupported) {
-            // Clearly-labelled offline preview until a real google-services.json is supplied.
+        if (!authEnabled) {
             mutableSession.value = Session.SignedIn(previewUser)
         } else {
-            firebase().addIdTokenListener(FirebaseAuth.IdTokenListener { authRevision.incrementAndGet() })
-            firebase().addAuthStateListener { auth ->
-                authRevision.incrementAndGet()
-                val current = auth.currentUser
-                if (current == null) {
-                    // A restored Firebase user is resolved asynchronously; a null callback is signed out, not loading forever.
-                    if (mutableSession.value !is Session.Expired) mutableSession.value = Session.SignedOut
-                } else if (mutableSession.value !is Session.SignedIn && mutableSession.value !is Session.MfaRequired) {
-                    mutableSession.value = Session.SignedIn(current.toAuthUser())
+            store.onExpired = { mutableSession.value = Session.Expired }
+            val stored = store.current()
+            if (stored == null) {
+                mutableSession.value = Session.SignedOut
+            } else {
+                mutableSession.value = Session.SignedIn(stored.toAuthUser())
+                // Validate/refresh in the background without hiding the cached UI.
+                if (store.validAccessToken() == null) {
+                    mutableSession.value = Session.Expired
                 }
             }
         }
     }
 
-    private fun FirebaseUser.toAuthUser() = AuthUser(
+    private fun RaqibSessionStore.StoredSession.toAuthUser() = AuthUser(
         uid = uid,
         email = email.orEmpty(),
-        displayName = displayName.orEmpty().ifEmpty { email?.substringBefore("@").orEmpty() },
-        photoUrl = photoUrl?.toString(),
+        displayName = displayName?.takeIf { it.isNotBlank() }
+            ?: email?.substringBefore("@").orEmpty(),
+        photoUrl = photoUrl,
     )
 
     internal fun requestMarker(): AuthRequestMarker? {
-        if (!firebaseSupported) return null
-        val uid = runCatching { firebase().currentUser?.uid }.getOrNull() ?: return null
-        return AuthRequestMarker(uid, authRevision.get())
+        if (!authEnabled) return null
+        val stored = store.current() ?: return null
+        return AuthRequestMarker(stored.uid, stored.accessToken)
     }
 
     internal fun handleUnauthorized(marker: AuthRequestMarker?) {
-        if (!firebaseSupported || marker == null) return
-        val unchanged = runCatching { firebase().currentUser?.uid }.getOrNull() == marker.uid &&
-            authRevision.compareAndSet(marker.revision, marker.revision + 1)
-        // A response from a previous login/token generation must not clear a newer session.
-        if (!unchanged) return
-        cookies.clear()
+        if (!authEnabled || marker == null) return
+        val stored = store.current() ?: return
+        // A response from an older token generation must not clear a newer session.
+        if (stored.uid != marker.uid || stored.accessToken != marker.accessToken) return
+        store.clear()
         mutableSession.value = Session.Expired
-        firebase().signOut()
     }
 
-    private suspend fun <T> authenticatedRequest(
-        invalidateSessionOnUnauthorized: Boolean = true,
-        block: suspend () -> T,
-    ): T {
-        val marker = requestMarker()
-        return try {
-            block()
-        } catch (error: HttpException) {
-            if (error.code() == 401 && invalidateSessionOnUnauthorized) handleUnauthorized(marker)
-            throw error
+    /** Open raqib's hosted sign-in in the system browser. */
+    fun signIn() {
+        if (!authEnabled) return
+        val pending = RaqibOAuth.newPending()
+        store.savePending(pending)
+        val intent = CustomTabsIntent.Builder()
+            .setShowTitle(true)
+            .build()
+        intent.launchUrl(context, Uri.parse(RaqibOAuth.authorizationUrl(pending)))
+    }
+
+    /** Called from MainActivity for `duewise://auth/callback?...`. */
+    suspend fun handleRedirect(uri: Uri) {
+        if (!authEnabled) return
+        if (!isCallback(uri)) return
+        val error = uri.getQueryParameter("error")
+        if (!error.isNullOrEmpty()) {
+            throw OAuthException(
+                error,
+                uri.getQueryParameter("error_description") ?: readableOAuthError(error)
+            )
         }
-    }
-
-    suspend fun signInEmail(email: String, password: String) {
-        val result = firebase().signInWithEmailAndPassword(email.trim(), password).await()
-        authRevision.incrementAndGet()
-        mutableSession.value = Session.SignedIn(result.user!!.toAuthUser())
-    }
-
-    suspend fun signUpEmail(name: String, email: String, password: String) {
-        val result = firebase().createUserWithEmailAndPassword(email.trim(), password).await()
-        result.user!!.updateProfile(userProfileChangeRequest { displayName = name.trim() }).await()
-        authRevision.incrementAndGet()
-        mutableSession.value = Session.SignedIn(result.user!!.toAuthUser().copy(displayName = name.trim()))
-    }
-
-    suspend fun signInWithGoogle(activityContext: Context) {
-        val credentialManager = CredentialManager.create(activityContext)
-        val option = GetSignInWithGoogleOption.Builder(BuildConfig.GOOGLE_WEB_CLIENT_ID).build()
-        val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
-        val response: GetCredentialResponse = credentialManager.getCredential(request = request, context = activityContext)
-        val credential = response.credential
-        if (credential !is CustomCredential || credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-            throw IllegalStateException("That was not a valid Google credential.")
+        val code = uri.getQueryParameter("code") ?: throw OAuthException("invalid_request", "The sign-in callback had no code.")
+        val state = uri.getQueryParameter("state")
+        val pending = store.takePending()
+            ?: throw OAuthException("expired", "This sign-in link has expired. Start again.")
+        if (state != pending.state) {
+            throw OAuthException("invalid_state", "This sign-in attempt could not be verified. Start again.")
         }
-        val idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
-        val result = firebase().signInWithCredential(GoogleAuthProvider.getCredential(idToken, null)).await()
-        authRevision.incrementAndGet()
-        mutableSession.value = Session.SignedIn(result.user!!.toAuthUser())
+        val grant = RaqibOAuth.exchangeCode(code, pending.verifier, pending.redirectUri)
+        val identity = RaqibOAuth.identity(grant.accessToken)
+        val stored = store.save(grant, identity)
+        mutableSession.value = Session.SignedIn(stored.toAuthUser())
     }
 
-    /** Mirrors components/layout/auth-provider.tsx: check MFA, then ensure users/{uid}. */
+    private fun isCallback(uri: Uri): Boolean {
+        val expected = Uri.parse(RaqibOAuth.redirectUri)
+        return uri.scheme == expected.scheme && uri.host == expected.host &&
+            (uri.path ?: "") == (expected.path ?: "")
+    }
+
+    /** Confirm the account with the BFF and sync its shallow profile document. */
     suspend fun finishSignIn() {
-        if (!firebaseSupported) return
-        // Never treat an unknown MFA state as verified. Network/status errors stay visible
-        // in the authentication flow rather than silently opening an unverified workspace.
-        val status = authenticatedRequest { api.mfaStatus().data }
-        val pending = status.enabled && !status.verified
-        if (mutableSession.value !is Session.SignedIn) return
-        if (pending) {
-            (mutableSession.value as? Session.SignedIn)?.let { mutableSession.value = Session.MfaRequired(it.user) }
-        } else {
-            runCatching { authenticatedRequest { api.syncMe() } }
-        }
-    }
-
-    /** Firebase Auth persists the account locally; successful native MFA also trusts this device. */
-    suspend fun verifyMfa(code: String) {
+        if (!authEnabled) return
+        val marker = requestMarker()
         try {
-            authenticatedRequest(invalidateSessionOnUnauthorized = false) {
-                api.mfaVerify(
-                    kotlinx.serialization.json.JsonObject(
-                        mapOf(
-                            "code" to kotlinx.serialization.json.JsonPrimitive(code.trim()),
-                            "rememberDevice" to kotlinx.serialization.json.JsonPrimitive(true),
-                        ),
-                    ),
-                )
-            }
+            api.syncMe()
         } catch (error: HttpException) {
-            // This endpoint uses 401 for a mismatching OTP. Keep the Firebase session and
-            // challenge intact so the user can retry; a wrong code is not an expired sign-in.
-            if (error.code() == 401) throw ApiException(error.code(), "That code didn't match. Check your authenticator app and try again.")
+            if (error.code() == 401) handleUnauthorized(marker)
             throw error
         }
-        authRevision.incrementAndGet()
-        (mutableSession.value as? Session.MfaRequired)?.let { mutableSession.value = Session.SignedIn(it.user) }
-        runCatching { authenticatedRequest { api.syncMe() } }
-    }
-
-    fun flagMfaRequired() {
-        (mutableSession.value as? Session.SignedIn)?.let { mutableSession.value = Session.MfaRequired(it.user) }
     }
 
     suspend fun signOut() {
-        runCatching { authenticatedRequest { api.mfaSignOut() } }
-        cookies.clear()
-        authRevision.incrementAndGet()
-        if (firebaseSupported) firebase().signOut()
-        mutableSession.value = if (firebaseSupported) Session.SignedOut else Session.SignedIn(previewUser)
+        if (!authEnabled) return
+        val refresh = store.current()?.refreshToken
+        if (!refresh.isNullOrEmpty()) RaqibOAuth.revoke(refresh)
+        store.clear()
+        mutableSession.value = Session.SignedOut
     }
 
     fun friendlyError(error: Throwable): String = when (error) {
-        is FirebaseAuthInvalidUserException, is FirebaseAuthInvalidCredentialsException ->
-            "The email or password didn't match. Please try again."
-        is FirebaseAuthUserCollisionException -> "An account already exists with that email."
-        is FirebaseAuthWeakPasswordException -> "Use a stronger password (at least 6 characters)."
-        is com.google.firebase.FirebaseNetworkException -> "Could not reach Firebase. Check your connection."
-        is HttpException -> friendlyApiError(error.code())
-        is ApiException -> com.duewise.app.domain.friendlyThrowable(error)
+        is OAuthException -> readableOAuthError(error.code)
+        is ApiException -> error.message ?: "We couldn't complete that request."
+        is HttpException -> when (error.code()) {
+            401 -> "Your session expired. Sign in again."
+            403 -> "This raqib account does not have Duewise access yet."
+            else -> "Duewise is temporarily unavailable. Try again."
+        }
+        is IOException -> "Could not reach raqib. Check your connection."
         else -> error.message ?: "We couldn't complete that request. Please try again."
     }
+
+}
+
+fun readableOAuthError(code: String): String = when (code) {
+    "access_denied" -> "This raqib account has no Duewise access."
+    "login_required" -> "Sign-in was interrupted. Try again."
+    "invalid_grant" -> "That sign-in attempt expired. Try again."
+    "invalid_client" -> "This app is not registered for raqib sign-in."
+    "invalid_scope" -> "This app requested a permission raqib does not allow."
+    "temporarily_unavailable" -> "raqib is temporarily unavailable. Try again shortly."
+    else -> "Sign-in failed ($code)."
 }

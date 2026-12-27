@@ -10,3 +10,4 @@ storage-debug.log
 .claude
 
 temp/
+.env.legacy

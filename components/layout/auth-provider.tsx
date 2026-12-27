@@ -1,83 +1,69 @@
 "use client";
 
-import { onAuthStateChanged, User } from "firebase/auth";
 import { usePathname, useRouter } from "next/navigation";
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
-import { auth } from "@/lib/firebase/client";
-import { apiFetch } from "@/lib/api/client";
+import { createContext, useContext, useEffect, useMemo } from "react";
 
-type AuthContextValue = {
-  user: User | null;
-  loading: boolean;
-  mfaPending: boolean;
+export type AuthUser = {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  photoURL: string | null;
+  platformRole?: string | null;
+  role?: string;
+  capabilities?: string[];
 };
 
-const AuthContext = createContext<AuthContextValue>({ user: null, loading: true, mfaPending: false });
+type AuthContextValue = {
+  user: AuthUser | null;
+  loading: boolean;
+  hasAccess: boolean;
+  signedIn: boolean;
+};
+
+const AuthContext = createContext<AuthContextValue>({
+  user: null,
+  loading: true,
+  hasAccess: false,
+  signedIn: false
+});
 
 const publicPaths = ["/login", "/signup"];
-const isAdminPath = (pathname: string) => pathname === "/admin" || pathname.startsWith("/admin/");
+const publicPrefixes = ["/legal", "/mobile", "/api"];
 
-export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [mfaPending, setMfaPending] = useState(false);
-  const [mfaChecking, setMfaChecking] = useState(false);
+function isAdminPath(pathname: string) {
+  return pathname === "/admin" || pathname.startsWith("/admin/");
+}
+
+/**
+ * Identity is resolved on the server from raqib's SSO cookie and passed in.
+ * This provider only decides which screen to render; every authority decision
+ * is still made by the BFF on each request.
+ */
+export function AuthProvider({
+  user,
+  hasAccess,
+  children
+}: {
+  user: AuthUser | null;
+  hasAccess: boolean;
+  children: React.ReactNode;
+}) {
   const pathname = usePathname();
   const router = useRouter();
 
   useEffect(() => {
-    return onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setLoading(false);
-    });
-  }, []);
-
-  // Ensure the shallow `users/{uid}` profile document exists / stays in sync on sign-in.
-  useEffect(() => {
-    if (!user) {
-      setMfaPending(false);
-      setMfaChecking(false);
-      return;
-    }
-
-    let alive = true;
-    async function checkMfa() {
-      setMfaChecking(true);
-      try {
-        const status = await apiFetch<{ data: { enabled: boolean; verified: boolean } }>("/api/mfa/status");
-        if (!alive) return;
-        const pending = status.data.enabled && !status.data.verified;
-        setMfaPending(pending);
-        if (pending) {
-          window.sessionStorage.setItem("duewise:mfa-pending", "1");
-          if (pathname !== "/login") router.replace("/login");
-          return;
-        }
-        window.sessionStorage.removeItem("duewise:mfa-pending");
-        apiFetch("/api/me", { method: "POST" }).catch(() => undefined);
-      } catch {
-        if (alive) setMfaPending(false);
-      } finally {
-        if (alive) setMfaChecking(false);
-      }
-    }
-
-    void checkMfa();
-    return () => {
-      alive = false;
-    };
-  }, [pathname, router, user]);
-
-  useEffect(() => {
-    if (loading || mfaChecking) return;
-    // The admin console has its own auth; never redirect it through the user flow.
+    // The admin console has its own server guard; never bounce it through the
+    // member flow.
     if (isAdminPath(pathname)) return;
-    const isPublic = publicPaths.includes(pathname);
+    const isPublic = publicPaths.includes(pathname) || publicPrefixes.some((prefix) => pathname.startsWith(prefix));
     if (!user && !isPublic) router.replace("/login");
-    if (user && isPublic && !mfaPending) router.replace("/dashboard");
-  }, [loading, mfaChecking, mfaPending, pathname, router, user]);
+    if (user && hasAccess && isPublic) router.replace("/dashboard");
+  }, [hasAccess, pathname, router, user]);
 
-  const value = useMemo(() => ({ user, loading: loading || mfaChecking || mfaPending, mfaPending }), [mfaChecking, mfaPending, user, loading]);
+  const value = useMemo(
+    () => ({ user, loading: false, hasAccess, signedIn: Boolean(user) }),
+    [hasAccess, user]
+  );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

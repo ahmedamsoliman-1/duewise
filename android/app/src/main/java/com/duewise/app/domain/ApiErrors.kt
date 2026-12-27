@@ -2,9 +2,8 @@ package com.duewise.app.domain
 
 import java.io.IOException
 
-/** Pure, Firebase-independent message mapping kept testable on the JVM. */
+/** Pure, platform-independent message mapping kept testable on the JVM. */
 fun friendlyApiError(status: Int? = null, serverMessage: String? = null, code: String? = null): String {
-    if (code == "mfa-required") return "Two-factor verification is required to continue."
     val server = serverMessage?.trim()?.takeIf { it.isNotEmpty() && it.length <= 240 }
     if (server != null && status != 401 && status != 403 && status != 404 && status != 500) return server
     return when (status) {

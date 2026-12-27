@@ -67,8 +67,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.duewise.app.data.auth.Session
 import com.duewise.app.data.model.ResourceKind
-import com.duewise.app.ui.auth.MfaScreen
-import com.duewise.app.ui.auth.MfaStatusErrorScreen
+import com.duewise.app.ui.auth.SessionCheckErrorScreen
 import com.duewise.app.ui.auth.SignedOutScreen
 import com.duewise.app.ui.components.AmbientBackground
 import com.duewise.app.ui.components.DuewiseCard
@@ -123,9 +122,8 @@ fun DuewiseNavigation(state: AppUiState, viewModel: AppViewModel, onExport: () -
         when (state.session) {
             Session.Loading -> Box(Modifier.fillMaxSize().safeDrawingPadding()) { LoadingState() }
             Session.SignedOut, Session.Expired -> Box(Modifier.fillMaxSize().safeDrawingPadding()) { SignedOutScreen(state, viewModel) }
-            is Session.MfaRequired -> Box(Modifier.fillMaxSize().safeDrawingPadding()) { MfaScreen(state, viewModel) }
             is Session.SignedIn -> when {
-                state.sessionCheckFailed -> Box(Modifier.fillMaxSize().safeDrawingPadding()) { MfaStatusErrorScreen(state, viewModel) }
+                state.sessionCheckFailed -> Box(Modifier.fillMaxSize().safeDrawingPadding()) { SessionCheckErrorScreen(state, viewModel) }
                 !state.loaded -> Box(Modifier.fillMaxSize().safeDrawingPadding()) { LoadingState() }
                 else -> SignedInShell(state, viewModel, snackbar, onExport)
             }

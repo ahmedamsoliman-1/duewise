@@ -6,3 +6,6 @@
 -dontnote kotlinx.serialization.**
 -dontnote okhttp3.**
 -dontnote okio.**
+
+# Tink (androidx.security) references compile-only Error Prone annotations.
+-dontwarn com.google.errorprone.annotations.**

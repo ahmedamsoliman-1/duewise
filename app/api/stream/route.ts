@@ -5,10 +5,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError } from "@/lib/api/errors";
 import { requireUser } from "@/lib/auth/server";
-import { adminStorage } from "@/lib/firebase/admin";
 import { userCollection } from "@/lib/firestore/collections";
-import { storageBucketName } from "@/lib/storage/bucket";
 import { streamItemSchema } from "@/lib/validators/schemas";
+import { deleteObject, isUserKey } from "@/lib/storage/raqib";
 
 function serialize(id: string, data: FirebaseFirestore.DocumentData) {
   return {
@@ -53,13 +52,10 @@ export async function DELETE(request: NextRequest) {
     const snapshot = await ref.get();
     const storagePath = snapshot.data()?.storagePath;
     await ref.delete();
-    if (typeof storagePath === "string" && storagePath.startsWith(`users/${user.uid}/stream/`)) {
-      const bucketName = storageBucketName();
-      if (bucketName) {
-        await adminStorage().bucket(bucketName).file(storagePath).delete({ ignoreNotFound: true }).catch((error) => {
-          console.warn("Could not clean up deleted Stream attachment:", error);
-        });
-      }
+    if (typeof storagePath === "string" && isUserKey(user.uid, storagePath)) {
+      await deleteObject(storagePath).catch((error) => {
+        console.warn("Could not clean up deleted Stream attachment:", error);
+      });
     }
     return NextResponse.json({ ok: true });
   } catch (error) {

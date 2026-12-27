@@ -74,7 +74,7 @@ fun ProfileScreen(state: AppUiState, onBack: () -> Unit, onNavigate: (String) ->
                     Text(email, style = MaterialTheme.typography.bodyMedium, color = DuewiseTheme.colors.muted)
                     Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         if (state.profile?.emailVerified == true) StatusPill("Email verified", PillTone.SUCCESS, icon = Icons.Rounded.VerifiedUser)
-                        if (state.profile?.mfaEnabled == true) StatusPill("MFA enabled", PillTone.BRAND, icon = Icons.Rounded.VerifiedUser)
+                        StatusPill("Raqib account", PillTone.BRAND, icon = Icons.Rounded.VerifiedUser)
                     }
                     DetailRow("Member since", joined)
                 }

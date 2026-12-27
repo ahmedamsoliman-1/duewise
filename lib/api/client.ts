@@ -1,27 +1,28 @@
 "use client";
 
-import { auth } from "@/lib/firebase/client";
-
-async function token() {
-  const user = auth.currentUser;
-  if (!user) throw new Error("You must be signed in.");
-  return user.getIdToken();
-}
-
+/**
+ * Browser API client.
+ *
+ * Identity rides on raqib's SSO cookie, which the browser sends to this origin
+ * automatically (same-site). There is no client-side token to mint, refresh or
+ * leak, and no Firebase SDK in the browser for auth.
+ */
 export async function apiFetch<T>(path: string, init: RequestInit = {}) {
-  const idToken = await token();
   const response = await fetch(path, {
     ...init,
+    credentials: "same-origin",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${idToken}`,
       ...init.headers
     }
   });
 
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new Error(body.error ?? "Request failed.");
+    const error = new Error(body.error ?? "Request failed.") as Error & { status?: number; code?: string };
+    error.status = response.status;
+    if (typeof body.code === "string") error.code = body.code;
+    throw error;
   }
 
   return response.json() as Promise<T>;

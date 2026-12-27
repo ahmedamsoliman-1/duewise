@@ -186,8 +186,12 @@ data class NotificationsPrefs(val browserPushEnabled: Boolean = false, val daily
 @Serializable
 data class UploadResultDto(
     val uploadUrl: String = "",
+    val uploadId: String = "",
+    val method: String = "PUT",
+    val headers: Map<String, String> = emptyMap(),
+    val resumable: Boolean = false,
+    val completeUrl: String = "/api/storage/complete",
     val storagePath: String = "",
-    val bucket: String = "",
     val fileUrl: String = "",
     val itemId: String = "",
 )

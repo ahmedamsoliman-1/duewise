@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError } from "@/lib/api/errors";
 import { requireUser } from "@/lib/auth/server";
-import { adminStorage } from "@/lib/firebase/admin";
-import { signedUrlTtlMs, storageBucketName } from "@/lib/storage/bucket";
+import { downloadUrl, isUserKey, storageConfigured } from "@/lib/storage/raqib";
+import { objectKey } from "@/lib/storage/key";
 
 const readUrlSchema = z.object({
   storagePath: z.string().min(1)
@@ -12,25 +12,18 @@ const readUrlSchema = z.object({
 export async function POST(request: NextRequest) {
   try {
     const user = await requireUser(request);
-    const { storagePath } = readUrlSchema.parse(await request.json());
-    const bucketName = storageBucketName();
-    if (!bucketName) {
-      throw Object.assign(new Error("Missing GCP_STORAGE_BUCKET or Firebase storage bucket."), { status: 500 });
+    if (!storageConfigured()) {
+      throw Object.assign(new Error("Storage is not configured on this deployment."), { status: 503 });
     }
-
-    const userPrefix = `users/${user.uid}/`;
-    if (!storagePath.startsWith(userPrefix) || storagePath.includes("..")) {
+    const { storagePath } = readUrlSchema.parse(await request.json());
+    const key = objectKey(storagePath);
+    if (key.startsWith("gs://")) {
+      throw Object.assign(new Error("This file has not been moved to raqib storage yet."), { status: 410 });
+    }
+    if (!isUserKey(user.uid, key)) {
       throw Object.assign(new Error("This file is outside your storage area."), { status: 403 });
     }
-
-    const [url] = await adminStorage()
-      .bucket(bucketName)
-      .file(storagePath)
-      .getSignedUrl({
-        action: "read",
-        expires: Date.now() + signedUrlTtlMs()
-      });
-
+    const url = await downloadUrl(key, { expiresIn: 900 });
     return NextResponse.json({ data: { url } });
   } catch (error) {
     return apiError(error);

@@ -8,8 +8,8 @@ import androidx.datastore.preferences.preferencesDataStoreFile
 import coil.ImageLoader
 import com.duewise.app.BuildConfig
 import com.duewise.app.data.api.AuthInterceptor
+import com.duewise.app.data.auth.RaqibSessionStore
 import com.duewise.app.data.api.DuewiseApi
-import com.duewise.app.data.api.MfaCookieStore
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import dagger.Module
 import dagger.Provides
@@ -49,9 +49,8 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun okHttp(cookies: MfaCookieStore): OkHttpClient = OkHttpClient.Builder()
-        .addInterceptor(AuthInterceptor())
-        .cookieJar(cookies)
+    fun okHttp(sessionStore: RaqibSessionStore): OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor(AuthInterceptor(sessionStore))
         // Never add HTTP logging: auth tokens, MFA cookies and family records are sensitive.
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)

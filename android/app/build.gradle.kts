@@ -9,24 +9,26 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
-// Firebase is optional for local preview: when a real google-services.json is dropped in,
-// the plugin is applied and live Firebase Auth switches on automatically.
-val firebaseEnabled = file("google-services.json").exists()
-if (firebaseEnabled) {
-    apply(plugin = "com.google.gms.google-services")
-}
-
 val localProps = Properties().apply {
     val f = rootProject.file("local.properties")
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
-// Custom release signing lives OUTSIDE git (keystore.properties + keystore file).
+// Custom release signing lives OUTSIDE git. Local builds read keystore.properties;
+// CI supplies the decoded keystore and passwords through environment variables.
 val keystoreProps = Properties().apply {
     val f = rootProject.file("keystore.properties")
     if (f.exists()) f.inputStream().use { load(it) }
 }
-val signingConfigured = keystoreProps.getProperty("storeFile")?.let { rootProject.file(it).exists() } == true
+val envKeystoreFile = System.getenv("DUEWISE_KEYSTORE_FILE")
+val envStorePassword = System.getenv("DUEWISE_STORE_PASSWORD")
+val envKeyAlias = System.getenv("DUEWISE_KEY_ALIAS")
+val envKeyPassword = System.getenv("DUEWISE_KEY_PASSWORD")
+val signingConfigured = (envKeystoreFile != null && envStorePassword != null && envKeyAlias != null && envKeyPassword != null) ||
+    keystoreProps.getProperty("storeFile")?.let { rootProject.file(it).exists() } == true
+
+val releaseVersionName = System.getenv("VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "1.1.0"
+val releaseVersionCode = System.getenv("VERSION_CODE")?.trim()?.toIntOrNull() ?: 3
 
 android {
     namespace = "com.duewise.app"
@@ -37,14 +39,24 @@ android {
         minSdk = 26
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = releaseVersionCode
+        versionName = releaseVersionName
 
-        buildConfigField("boolean", "FIREBASE_ENABLED", firebaseEnabled.toString())
+        buildConfigField("boolean", "AUTH_ENABLED", "true")
         buildConfigField(
             "String",
-            "GOOGLE_WEB_CLIENT_ID",
-            "\"${localProps.getProperty("duewise.google.web.client.id", "")}\"",
+            "RAQIB_AUTH_URL",
+            "\"${localProps.getProperty("duewise.raqib.auth.url", "https://auth.aamsdn.space")}\"",
+        )
+        buildConfigField(
+            "String",
+            "RAQIB_CLIENT_ID",
+            "\"${localProps.getProperty("duewise.raqib.client.id", "duewise-android")}\"",
+        )
+        buildConfigField(
+            "String",
+            "RAQIB_REDIRECT_URI",
+            "\"${localProps.getProperty("duewise.raqib.redirect.uri", "https://duewise.aamsdn.space/mobile/callback")}\"",
         )
         buildConfigField(
             "String",
@@ -56,10 +68,17 @@ android {
     signingConfigs {
         if (signingConfigured) {
             create("duewise") {
-                storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
-                storePassword = keystoreProps.getProperty("storePassword")
-                keyAlias = keystoreProps.getProperty("keyAlias")
-                keyPassword = keystoreProps.getProperty("keyPassword")
+                if (envKeystoreFile != null) {
+                    storeFile = file(envKeystoreFile)
+                    storePassword = envStorePassword
+                    keyAlias = envKeyAlias
+                    keyPassword = envKeyPassword
+                } else {
+                    storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
+                    storePassword = keystoreProps.getProperty("storePassword")
+                    keyAlias = keystoreProps.getProperty("keyAlias")
+                    keyPassword = keystoreProps.getProperty("keyPassword")
+                }
             }
         }
     }
@@ -146,13 +165,9 @@ dependencies {
     implementation(libs.retrofit.serialization)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.kotlinx.coroutines.play.services)
 
-    implementation(platform(libs.firebase.bom))
-    implementation(libs.firebase.auth)
-    implementation(libs.credentials)
-    implementation(libs.credentials.play.services)
-    implementation(libs.googleid)
+    implementation(libs.browser)
+    implementation(libs.security.crypto)
 
     implementation(libs.coil.compose)
 

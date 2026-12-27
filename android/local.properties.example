@@ -2,4 +2,9 @@
 sdk.dir=/Users/ahmedsoliman/Library/Android/sdk
 duewise.api.base.url=https://duewise.aamsdn.space
 duewise.api.debug.base.url=http://10.0.2.2:3000
-duewise.google.web.client.id=
+
+# raqib OAuth (public client; no secret belongs in the APK).
+duewise.raqib.auth.url=https://auth.aamsdn.space
+duewise.raqib.client.id=duewise-android
+# Must exactly match the redirect URI registered for duewise-android in raqib Admin.
+duewise.raqib.redirect.uri=https://duewise.aamsdn.space/mobile/callback
