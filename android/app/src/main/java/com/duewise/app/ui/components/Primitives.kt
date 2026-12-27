@@ -128,7 +128,7 @@ fun DuewiseMark(modifier: Modifier = Modifier, light: Boolean = false, showEnvir
 
 @Composable
 fun EnvironmentBadge(subtle: Boolean = false, modifier: Modifier = Modifier) {
-    val live = BuildConfig.FIREBASE_ENABLED
+    val live = BuildConfig.AUTH_ENABLED
     val colors = DuewiseTheme.colors
     val background = when {
         subtle -> Color.Transparent

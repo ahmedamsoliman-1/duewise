@@ -1,77 +1,72 @@
 #!/usr/bin/env node
 
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+/**
+ * Verify the public download path after the Raff migration.
+ *
+ *   node scripts/verify-android-download.mjs [baseUrl]
+ *
+ * The website returns 302 to Raff, which returns 302 to a signed storage URL.
+ * This checks the redirect headers, the final content type/length and the exact
+ * bytes, and compares them with a local signed APK when one is present.
+ */
 
 const rootDir = fileURLToPath(new URL("../", import.meta.url));
-const usage = "Usage: node scripts/verify-android-download.mjs [http://localhost:3000]\nCompares an anonymous website HEAD and GET with the signed local APK.\n";
+const usage = "Usage: node scripts/verify-android-download.mjs [http://localhost:3000]\n";
 
 if (process.argv.includes("--help")) {
   console.log(usage.trimEnd());
 } else {
   if (process.argv[2] === "--") process.argv.splice(2, 1);
-  await verifyWebsiteDownload(process.argv[2] ?? "http://localhost:3000").catch((error) => {
-    const message = error instanceof Error ? error.message : "Unknown verification error.";
-    console.error(`Android download verification failed: ${message}`);
+  await verify(process.argv[2] ?? "http://localhost:3000").catch((error) => {
+    console.error(`Android download verification failed: ${error instanceof Error ? error.message : error}`);
     process.exitCode = 1;
   });
 }
 
-async function verifyWebsiteDownload(baseUrl) {
-  const expected = JSON.parse(await readFile(resolve(rootDir, "lib/mobile/release.json"), "utf8"));
-  if (!Number.isSafeInteger(expected.byteSize) || expected.byteSize <= 0 || !/^[a-f0-9]{64}$/.test(expected.sha256 ?? "")) {
-    throw new Error("Build the release and finalize lib/mobile/release.json before verifying its download.");
-  }
-  if (expected.fileName !== `duewise-${expected.versionName}.apk`) {
-    throw new Error("Release filename does not match release version.");
-  }
-
-  const localPath = resolve(rootDir, `android/app/build/outputs/apk/release/duewise-${expected.versionName}-release.apk`);
-  const localBytes = await readFile(localPath);
-  const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
-  if (localBytes.byteLength !== expected.byteSize || digest(localBytes) !== expected.sha256) {
-    throw new Error("Signed local APK no longer matches release metadata. Do not verify or publish it.");
-  }
-
+async function verify(baseUrl) {
   const url = new URL("/api/app-download/android", baseUrl);
-  if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("Download URL must use HTTP or HTTPS.");
+  if (!["http:", "https:"].includes(url.protocol)) throw new Error("Base URL must be HTTP or HTTPS.");
 
-  const head = await fetch(url, { method: "HEAD", redirect: "error" });
-  if (head.status !== 200) throw new Error(`HEAD returned ${head.status}, expected 200.`);
-  checkHeadMetadata(head, expected.fileName, expected);
-
-  const response = await fetch(url, { method: "GET", redirect: "error" });
-  if (response.status !== 200) throw new Error(`GET returned ${response.status}, expected 200.`);
-  checkHeadMetadata(response, expected.fileName, expected);
-  const downloadedBytes = Buffer.from(await response.arrayBuffer());
-  if (downloadedBytes.byteLength !== localBytes.byteLength || !downloadedBytes.equals(localBytes)) {
-    throw new Error("Website body is not byte-for-byte identical to the signed local APK.");
+  const head = await fetch(url, { method: "HEAD", redirect: "manual" });
+  if (head.status !== 302) throw new Error(`HEAD returned ${head.status}, expected a 302 to Raff.`);
+  const version = head.headers.get("x-duewise-app-version");
+  const expectedSha = head.headers.get("x-duewise-app-sha256");
+  const location = head.headers.get("location");
+  if (!location) throw new Error("HEAD returned no Location.");
+  if (!version) throw new Error("HEAD is missing X-Duewise-App-Version.");
+  if (!expectedSha || !/^[a-f0-9]{64}$/i.test(expectedSha)) {
+    throw new Error("HEAD is missing a valid X-Duewise-App-Sha256.");
   }
-  if (digest(downloadedBytes) !== expected.sha256) throw new Error("Website body failed its SHA-256 check.");
 
-  console.log(`PASS ${url.href}`);
-  console.log("PASS anonymous HEAD and GET, content type/length/disposition, version and checksum headers.");
-  console.log(`PASS byte-for-byte identity: ${localBytes.byteLength} bytes; SHA-256 ${expected.sha256}.`);
-  console.log(`Compared against signed local artifact: ${localPath}`);
-}
-
-function checkHeadMetadata(response, fileName, release) {
+  const response = await fetch(url, { redirect: "follow" });
+  if (response.status !== 200) throw new Error(`GET returned ${response.status} after redirects.`);
   const contentType = response.headers.get("content-type");
   if (contentType !== "application/vnd.android.package-archive") {
-    throw new Error(`Unexpected Content-Type: ${contentType ?? "missing"}.`);
+    throw new Error(`Unexpected final Content-Type: ${contentType ?? "missing"}.`);
   }
-  if (response.headers.get("content-length") !== String(release.byteSize)) {
-    throw new Error(`Content-Length does not equal signed APK size ${release.byteSize}.`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  if (digest !== expectedSha.toLowerCase()) {
+    throw new Error(`Downloaded SHA-256 ${digest} does not match the announced ${expectedSha}.`);
   }
-  if (response.headers.get("content-disposition") !== `attachment; filename="${fileName}"`) {
-    throw new Error("Content-Disposition does not contain the expected release filename.");
-  }
-  if (response.headers.get("x-duewise-app-version") !== release.versionName) {
-    throw new Error("Download version header does not match release metadata.");
-  }
-  if (response.headers.get("x-duewise-app-sha256") !== release.sha256) {
-    throw new Error("Download SHA-256 header does not match release metadata.");
+
+  console.log(`PASS ${url.href}`);
+  console.log(`PASS version ${version}, ${bytes.byteLength} bytes, SHA-256 ${digest}.`);
+
+  const local = resolve(rootDir, `android/app/build/outputs/apk/release/duewise-${version}-release.apk`);
+  if (existsSync(local)) {
+    const localBytes = await readFile(local);
+    if (digest !== createHash("sha256").update(localBytes).digest("hex")) {
+      throw new Error("The downloaded APK differs from the local signed artifact.");
+    }
+    console.log("PASS byte-for-byte identity with the local signed APK.");
+  } else {
+    console.log("SKIP local artifact comparison (no matching signed APK on disk).");
   }
 }

@@ -3,6 +3,7 @@ package com.duewise.app
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.Toast
@@ -34,8 +35,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (BuildConfig.FIREBASE_ENABLED) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // Duewise shows private documents; block screenshots and recents previews.
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
+        handleAuthIntent(intent)
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
             val dark = shouldUseDarkTheme(state.theme, isSystemInDarkTheme())
@@ -48,6 +51,22 @@ class MainActivity : ComponentActivity() {
                 DuewiseNavigation(state = state, viewModel = viewModel, onExport = ::shareExport)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAuthIntent(intent)
+    }
+
+    private fun handleAuthIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        val expected = Uri.parse(BuildConfig.RAQIB_REDIRECT_URI)
+        val registered = data.scheme == expected.scheme &&
+            data.host == expected.host &&
+            (data.path ?: "") == (expected.path ?: "")
+        val custom = data.scheme == "duewise" && data.host == "auth" && data.path == "/callback"
+        if (registered || custom) viewModel.handleAuthRedirect(data)
     }
 
     private fun shareExport() {

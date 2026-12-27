@@ -20,10 +20,11 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody
 import okhttp3.Response
-import okio.BufferedSink
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import retrofit2.HttpException
+import java.io.File
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Named
@@ -52,7 +53,6 @@ class DuewiseRepository @Inject constructor(
             val parsed = payload?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
             val serverMessage = parsed?.get("error")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
             val code = parsed?.get("code")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
-            if (error.code() == 403 && code == "mfa-required") auth.flagMfaRequired()
             if (error.code() == 401) auth.handleUnauthorized(authMarker)
             throw ApiException(error.code(), friendlyApiError(error.code(), serverMessage, code))
         }
@@ -150,42 +150,77 @@ class DuewiseRepository @Inject constructor(
         val resolver = context.contentResolver
         val contentType = resolver.getType(uri)?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
         val fileName = queryDisplayName(uri) ?: "duewise-upload.${android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(contentType) ?: "bin"}"
-        val body = bodyOf("fileName" to JsonPrimitive(fileName), "contentType" to JsonPrimitive(contentType))
-        val signed = request {
-            when (kind) {
-                ResourceKind.DOCUMENTS -> api.documentUploadUrl(body).data
-                ResourceKind.INVENTORY -> api.inventoryUploadUrl(body).data
-                ResourceKind.STREAM -> api.streamUploadUrl(body).data
-                else -> error("Unsupported upload")
-            }
+        // Reserve with the exact byte count raqib needs; content URIs do not
+        // always report a length, so stage the bytes in a private cache file.
+        val staged = withContext(Dispatchers.IO) {
+            val file = File.createTempFile("duewise-upload-", ".bin", context.cacheDir)
+            resolver.openInputStream(uri)?.use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+                ?: throw IOException("Could not read the selected file.")
+            file
         }
-        withContext(Dispatchers.IO) {
-            val requestBody = object : RequestBody() {
-                override fun contentType() = contentType.toMediaType()
-                override fun contentLength(): Long = runCatching {
-                    resolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
-                }.getOrNull()?.takeIf { it >= 0 } ?: -1L
-
-                override fun writeTo(sink: BufferedSink) {
-                    val input = resolver.openInputStream(uri) ?: throw IOException("Could not read the selected file.")
-                    input.use { source -> sink.outputStream().use { target -> source.copyTo(target) } }
+        try {
+            val body = bodyOf(
+                "fileName" to JsonPrimitive(fileName),
+                "contentType" to JsonPrimitive(contentType),
+                "size" to JsonPrimitive(staged.length()),
+            )
+            val signed = request {
+                when (kind) {
+                    ResourceKind.DOCUMENTS -> api.documentUploadUrl(body).data
+                    ResourceKind.INVENTORY -> api.inventoryUploadUrl(body).data
+                    ResourceKind.STREAM -> api.streamUploadUrl(body).data
+                    else -> error("Unsupported upload")
                 }
             }
-            val uploadRequest = Request.Builder()
-                .url(signed.uploadUrl)
-                .put(requestBody)
-                .header("Content-Type", contentType)
-                .build()
-            mediaClient.newCall(uploadRequest).execute().use { response ->
-                if (!response.isSuccessful) throw ApiException(response.code, uploadError(response))
+            withContext(Dispatchers.IO) {
+                val mediaType = contentType.toMediaType()
+                if (signed.resumable) {
+                    val start = Request.Builder()
+                        .url(signed.uploadUrl)
+                        .post(ByteArray(0).toRequestBody(null))
+                        .header("x-goog-resumable", "start")
+                        .apply { signed.headers.forEach { (key, value) -> header(key, value) } }
+                        .build()
+                    val location = mediaClient.newCall(start).execute().use { response ->
+                        if (!response.isSuccessful) throw ApiException(response.code, uploadError(response))
+                        response.header("Location") ?: throw ApiException(502, "Storage did not start the upload.")
+                    }
+                    val write = Request.Builder()
+                        .url(location)
+                        .put(staged.asRequestBody(mediaType))
+                        .header("Content-Range", "bytes 0-${maxOf(0, staged.length() - 1)}/${staged.length()}")
+                        .build()
+                    mediaClient.newCall(write).execute().use { response ->
+                        if (!response.isSuccessful) throw ApiException(response.code, uploadError(response))
+                    }
+                } else {
+                    val write = Request.Builder()
+                        .url(signed.uploadUrl)
+                        .method(signed.method.ifBlank { "PUT" }, staged.asRequestBody(mediaType))
+                        .apply { signed.headers.forEach { (key, value) -> header(key, value) } }
+                        .build()
+                    mediaClient.newCall(write).execute().use { response ->
+                        if (!response.isSuccessful) throw ApiException(response.code, uploadError(response))
+                    }
+                }
             }
+            request {
+                api.completeUpload(
+                    bodyOf(
+                        "uploadId" to JsonPrimitive(signed.uploadId),
+                        "storagePath" to JsonPrimitive(signed.storagePath),
+                    )
+                )
+            }
+            return UploadedAsset(signed, fileName, contentType)
+        } finally {
+            staged.delete()
         }
-        return UploadedAsset(signed, fileName, contentType)
     }
 
     private fun uploadError(response: Response): String {
         val details = runCatching { response.body?.string()?.take(160).orEmpty() }.getOrDefault("")
-        return "Cloud Storage upload failed (${response.code}). ${details.ifBlank { "Check your connection and try again." }}"
+        return "Storage upload failed (${response.code}). ${details.ifBlank { "Check your connection and try again." }}"
     }
 
     private fun queryDisplayName(uri: Uri): String? = runCatching {

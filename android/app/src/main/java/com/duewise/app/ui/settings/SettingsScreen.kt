@@ -95,7 +95,7 @@ fun SettingsScreen(state: AppUiState, viewModel: AppViewModel, onBack: () -> Uni
                     Switch(
                         checked = state.notifications.dailyDigestEnabled,
                         onCheckedChange = viewModel::setDailyDigest,
-                        enabled = !state.saving && BuildConfig.FIREBASE_ENABLED,
+                        enabled = !state.saving && BuildConfig.AUTH_ENABLED,
                         colors = SwitchDefaults.colors(checkedThumbColor = DuewiseTheme.colors.onAccent, checkedTrackColor = DuewiseTheme.colors.brandStrong),
                     )
                 }
@@ -117,13 +117,13 @@ fun SettingsScreen(state: AppUiState, viewModel: AppViewModel, onBack: () -> Uni
             SettingsSection("Backend & build", "What this installed app is connected to.", Icons.Rounded.CloudDone) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(if (BuildConfig.FIREBASE_ENABLED) "Live Firebase account" else "Seeded preview", style = MaterialTheme.typography.titleSmall, color = DuewiseTheme.colors.ink)
+                        Text(if (BuildConfig.AUTH_ENABLED) "Raqib account" else "Seeded preview", style = MaterialTheme.typography.titleSmall, color = DuewiseTheme.colors.ink)
                         Text(BuildConfig.API_BASE_URL, style = MaterialTheme.typography.bodyMedium, color = DuewiseTheme.colors.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     EnvironmentBadge()
                 }
-                if (!BuildConfig.FIREBASE_ENABLED) {
-                    Text("Preview mode uses clearly labelled seed records and is read-only. Add a real google-services.json to enable authentication and live API behavior.", style = MaterialTheme.typography.bodyMedium, color = DuewiseTheme.colors.warning)
+                if (!BuildConfig.AUTH_ENABLED) {
+                    Text("Preview mode uses clearly labelled seed records and is read-only.", style = MaterialTheme.typography.bodyMedium, color = DuewiseTheme.colors.warning)
                 }
                 DetailRow("Version", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
                 DetailRow("Build", if (BuildConfig.DEBUG) "Debug" else "Release")
@@ -137,7 +137,7 @@ fun SettingsScreen(state: AppUiState, viewModel: AppViewModel, onBack: () -> Uni
                     Text("Clears the Firebase session and the persistent MFA device cookie. Your Duewise data stays in your account.", style = MaterialTheme.typography.bodyMedium, color = DuewiseTheme.colors.muted)
                     OutlinedButton(
                         onClick = viewModel::signOut,
-                        enabled = !state.authBusy && BuildConfig.FIREBASE_ENABLED,
+                        enabled = !state.authBusy && BuildConfig.AUTH_ENABLED,
                         modifier = Modifier.fillMaxWidth().height(50.dp),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = DuewiseTheme.colors.danger),

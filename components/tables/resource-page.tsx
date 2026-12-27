@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
 import { apiFetch } from "@/lib/api/client";
+import { uploadToRaqib, type UploadDescriptor } from "@/lib/api/upload";
 import { SELF_FAMILY_MEMBER_ID, SELF_FAMILY_MEMBER_LABEL } from "@/lib/family/self";
 import { defaultWorkspaceOptions, type WorkspaceOptionSetKey, type WorkspaceOptions } from "@/lib/options/defaults";
 import { reorderItems, sortItemsByPosition } from "@/lib/utils/ordering";
@@ -98,7 +99,7 @@ type ResourcePageProps = {
 
 type ApiList = { data: Record<string, unknown>[] };
 type ApiItem = { data: Record<string, unknown> };
-type UploadResponse = { data: { uploadUrl: string; storagePath: string; fileUrl: string } };
+type UploadResponse = { data: UploadDescriptor };
 type SignedReadResponse = { data: { url: string } };
 
 const imageExtensions = new Set(["jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "svg"]);
@@ -876,27 +877,15 @@ export function ResourcePage({
     try {
       const response = await apiFetch<UploadResponse>(field.upload.endpoint, {
         method: "POST",
-        body: JSON.stringify({ fileName: file.name, contentType: file.type || "application/octet-stream" })
+        body: JSON.stringify({
+          fileName: file.name,
+          contentType: file.type || "application/octet-stream",
+          size: file.size
+        })
       });
-      const upload = response.data;
-      let writeResponse: Response;
-      try {
-        writeResponse = await fetch(upload.uploadUrl, {
-          method: "PUT",
-          headers: { "Content-Type": file.type || "application/octet-stream" },
-          body: file
-        });
-      } catch (uploadError) {
-        throw uploadError instanceof TypeError && uploadError.message.toLowerCase().includes("failed to fetch")
-          ? new Error("Upload could not reach Google Cloud Storage. Check the bucket CORS settings for http://localhost:3000, then try again.")
-          : uploadError;
-      }
-      if (!writeResponse.ok) {
-        const details = await writeResponse.text().catch(() => "");
-        throw new Error(`Google Cloud Storage upload failed (${writeResponse.status}). ${details.slice(0, 160)}`);
-      }
-      form.setValue(field.upload.storagePathField, upload.storagePath, { shouldDirty: true, shouldValidate: true });
-      form.setValue(field.upload.urlField, upload.fileUrl, { shouldDirty: true, shouldValidate: true });
+      const completed = await uploadToRaqib(response.data, file);
+      form.setValue(field.upload.storagePathField, completed.storagePath, { shouldDirty: true, shouldValidate: true });
+      form.setValue(field.upload.urlField, completed.fileUrl, { shouldDirty: true, shouldValidate: true });
     } catch (nextError) {
       setError(uploadErrorMessage(nextError));
     } finally {

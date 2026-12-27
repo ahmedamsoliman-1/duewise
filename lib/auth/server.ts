@@ -1,35 +1,27 @@
 import "server-only";
 
-import { NextRequest } from "next/server";
-import { adminAuth } from "@/lib/firebase/admin";
-import { getUserMfaState } from "@/lib/firestore/users";
-import { hasValidMfaSession } from "@/lib/mfa/session";
+import type { NextRequest } from "next/server";
+import { requireApiUser, requirePlatformAdmin } from "@/lib/raqib/session";
 
-type RequireUserOptions = {
-  skipMfa?: boolean;
-};
+/**
+ * The single authentication seam for every BFF route.
+ *
+ * Browser requests use the raqib SSO cookie; native requests present a raqib
+ * OAuth access token. Both resolve to the same `{ uid, email, ... }` shape, so
+ * route handlers never care which client called them.
+ *
+ * There is no app-level MFA gate any more: raqib enforces MFA at sign-in and
+ * its session/token is the authority. The legacy `{ skipMfa }` argument is
+ * accepted only so old call sites keep their shape.
+ */
+export async function requireUser(
+  request: NextRequest,
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  _options: { skipMfa?: boolean } = {},
+) {
+  return requireApiUser(request);
+}
 
-export async function requireUser(request: NextRequest, options: RequireUserOptions = {}) {
-  const header = request.headers.get("authorization");
-  const token = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
-
-  if (!token) {
-    throw Object.assign(new Error("Missing auth token."), { status: 401 });
-  }
-
-  let user;
-  try {
-    user = await adminAuth().verifyIdToken(token);
-  } catch {
-    throw Object.assign(new Error("Invalid auth token."), { status: 401 });
-  }
-
-  if (!options.skipMfa) {
-    const mfa = await getUserMfaState(user.uid);
-    if (mfa.enabled && !hasValidMfaSession(request, user.uid)) {
-      throw Object.assign(new Error("Two-factor verification required."), { status: 403, code: "mfa-required" });
-    }
-  }
-
-  return user;
+export async function requireAdmin(request: NextRequest) {
+  return requirePlatformAdmin(request);
 }

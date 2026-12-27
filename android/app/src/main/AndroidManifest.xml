@@ -25,6 +25,25 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- raqib OAuth PKCE callback. The code is exchanged only by the app. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="duewise.aamsdn.space"
+                    android:path="/mobile/callback" />
+            </intent-filter>
+
+            <!-- Optional custom-scheme fallback; raqib must allowlist it first. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="duewise" android:host="auth" android:path="/callback" />
+            </intent-filter>
         </activity>
 
         <provider

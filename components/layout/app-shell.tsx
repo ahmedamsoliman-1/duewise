@@ -18,15 +18,16 @@ import {
   Waypoints,
   X
 } from "lucide-react";
-import { signOut } from "firebase/auth";
 import { getMessaging, isSupported, onMessage } from "firebase/messaging";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-import { auth, firebaseApp } from "@/lib/firebase/client";
-import { ADMIN_EMAIL } from "@/lib/admin/constants";
+import { firebaseApp } from "@/lib/firebase/client";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/components/layout/auth-provider";
+import { RaqibBanners } from "@/components/layout/raqib-banners";
+import type { RaqibBanner } from "@/lib/raqib/content";
+import { localLegalHref } from "@/lib/raqib/public";
 import { useTheme } from "@/components/layout/theme-provider";
 import { DuewiseLogo, DuewiseMark } from "@/components/ui/duewise-logo";
 
@@ -95,9 +96,8 @@ function NavLink({ item, active, onClick }: { item: NavItem; active: boolean; on
   );
 }
 
-async function signOutDuewise() {
-  await fetch("/api/mfa/session", { method: "DELETE" }).catch(() => undefined);
-  await signOut(auth);
+function signOutDuewise() {
+  window.location.assign("/api/auth/logout");
 }
 
 function ForegroundNotifications() {
@@ -127,16 +127,17 @@ function ForegroundNotifications() {
   return null;
 }
 
-export function AppShell({ children }: { children: React.ReactNode }) {
+export function AppShell({ children, banners = [] }: { children: React.ReactNode; banners?: RaqibBanner[] }) {
   const pathname = usePathname();
-  const { loading, user } = useAuth();
+  const { loading, user, hasAccess, signedIn } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [menuOpen, setMenuOpen] = useState(false);
   const isPublic =
     pathname === "/login" ||
     pathname === "/signup" ||
     pathname === "/admin" ||
-    pathname.startsWith("/admin/");
+    pathname.startsWith("/admin/") ||
+    pathname.startsWith("/legal");
 
   useEffect(() => {
     setMenuOpen(false);
@@ -144,7 +145,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   if (isPublic) return <>{children}</>;
 
-  if (loading || !user) {
+  if (loading) {
     return (
       <main className="grid min-h-screen place-items-center bg-bg">
         <div className="flex flex-col items-center gap-4">
@@ -155,9 +156,54 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
+  if (!signedIn || !user) {
+    return (
+      <main className="grid min-h-screen place-items-center bg-bg px-5">
+        <div className="flex max-w-sm flex-col items-center gap-4 text-center">
+          <DuewiseMark className="h-12 w-12" />
+          <p className="text-sm text-muted">Sign in to open your workspace.</p>
+          <a className="text-sm font-semibold text-brand-strong hover:underline" href="/login">
+            Go to sign in
+          </a>
+        </div>
+      </main>
+    );
+  }
+
+  if (!hasAccess) {
+    return (
+      <main className="grid min-h-screen place-items-center bg-bg px-5">
+        <div className="flex max-w-md flex-col items-center gap-4 text-center">
+          <DuewiseMark className="h-12 w-12" />
+          <h1 className="font-display text-2xl font-bold text-ink">You&apos;re signed in to raqib</h1>
+          <p className="text-sm text-muted">
+            This raqib account does not have Duewise access yet. Ask the owner for an invitation, or
+            request access from raqib.
+          </p>
+          <p className="text-xs text-muted">{user.email}</p>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <a
+              className="rounded-xl bg-brand px-4 py-2 text-sm font-semibold text-white"
+              href="https://auth.aamsdn.space/request-access?product=duewise"
+            >
+              Request access
+            </a>
+            <button
+              type="button"
+              onClick={signOutDuewise}
+              className="rounded-xl border border-line bg-panel/50 px-4 py-2 text-sm font-semibold text-ink/75 hover:text-ink"
+            >
+              Sign out
+            </button>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
   const initials = initialsFor(user.displayName, user.email);
-  const isAdmin = user.email?.toLowerCase() === ADMIN_EMAIL;
+  const isAdmin = user.platformRole === "owner" || user.platformRole === "admin";
 
   return (
     <div className="min-h-screen bg-bg lg:flex">
@@ -213,6 +259,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <LogOut className="h-4 w-4" />
               </button>
             </div>
+            <nav className="mt-3 flex flex-wrap gap-x-3 gap-y-1 px-3 text-[11px] text-muted">
+              <a className="hover:text-ink hover:underline" href={localLegalHref("terms")}>Terms</a>
+              <a className="hover:text-ink hover:underline" href={localLegalHref("privacy")}>Privacy</a>
+              <a className="hover:text-ink hover:underline" href={localLegalHref("about")}>About</a>
+            </nav>
           </div>
         </div>
       </aside>
@@ -234,6 +285,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Main content */}
       <main className="min-h-screen px-4 pb-28 pt-5 sm:px-6 lg:ml-72 lg:px-10 lg:pb-12 lg:pt-9">
+        <RaqibBanners banners={banners} className="mb-4" />
         <div className="animate-rise">{children}</div>
       </main>
 

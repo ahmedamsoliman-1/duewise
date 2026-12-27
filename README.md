@@ -16,9 +16,10 @@ npm run test:family-vault
 
 - Next.js App Router and TypeScript
 - Tailwind CSS
-- Firebase Authentication
-- Firebase Admin SDK in server route handlers
-- Cloud Firestore and Firebase Storage
+- **raqib** for identity: SSO cookies on the web, OAuth PKCE + bearer tokens on Android
+- Firebase Admin SDK (Firestore `duewise` database + Cloud Messaging) in route handlers
+- **raqib central storage** for files (signed URLs; no per-app bucket)
+- **Raff** as the APK shelf, published by GitHub Actions
 - Zod, React Hook Form, Lucide icons
 
 ## Local Setup
@@ -47,9 +48,8 @@ npm run test:family-vault
    gcloud storage buckets describe gs://YOUR_BUCKET_NAME --format="default(cors_config)"
    ```
 
-3. Enable Firebase Authentication providers:
-   - Email/password
-   - Google, optional but already wired in the UI
+3. Identity, storage and shelf values come from raqib/Raff; see
+   [docs/raqib-migration.md](docs/raqib-migration.md) for the one-time checklist.
 
 4. Run the app:
 
@@ -104,18 +104,27 @@ The endpoint sends at most one attention digest push per user per day and record
 
 ## Android companion
 
-The native Android app (`com.duewise.app`) is distributed as an exact, signed APK through the public website route `GET /api/app-download/android`. The route streams a fixed object from the existing private GCS bucket through Firebase Admin; it does not require user authentication or expose a signed storage URL.
-
-Release metadata lives in `lib/mobile/release.json`. Until its real `byteSize` and `sha256` are finalized and the APK is published, the route deliberately returns 503. After building the signed Android release and updating that metadata, verify and publish it from the repository root:
+The native Android app (`com.duewise.app`) signs in with raqib (OAuth PKCE in Custom
+Tabs) and is distributed through **Raff**. GitHub Actions builds and signs the APK on a
+`v*` tag (or a manual dispatch), publishes a GitHub release and uploads the artifact to
+the `duewise` product on the shelf. The website keeps a stable URL,
+`GET /api/app-download/android`, which resolves the latest stable Raff release and
+redirects to it.
 
 ```bash
-node scripts/publish-android-release.mjs --dry-run
-node scripts/publish-android-release.mjs --publish
-node scripts/verify-android-download.mjs http://localhost:3000
+git tag v1.1.0 && git push --tags          # release
+node scripts/verify-android-download.mjs https://duewise.aamsdn.space
 node --test scripts/mobile-contracts.test.mjs
 ```
 
-The publish runner reads the same `.env.local`/`.env` Firebase Admin credentials and storage bucket settings as the website, or falls back to Application Default Credentials. Upload and read-back verification require the explicit `--publish` flag. The direct `node` commands also work when the machine's `npm` launcher is unavailable. See [docs/android-companion.md](docs/android-companion.md) for build, signing, deployment, and anonymous download checks.
+Manual publishing (any machine with a Raff publish token):
+
+```bash
+RAFF_PUBLISH_TOKEN=… node scripts/publish-mobile.mjs   --file duewise-1.1.0-release.apk --version 1.1.0 --channel stable
+```
+
+See [docs/android-companion.md](docs/android-companion.md) for build and signing details
+and [docs/raqib-migration.md](docs/raqib-migration.md) for the migration checklist.
 
 ## Firebase Data Model
 
@@ -158,20 +167,21 @@ The app uses one codebase for frontend pages and server-side BFF routes:
 - `/api/dashboard`
 - `/api/timeline`
 - `/api/export`
-- `/api/app-download/android` (public APK download, including HEAD)
+- `/api/app-download/android` (public redirect to the latest Raff release, including HEAD)
+- `/api/auth/logout` (hands off to raqib's logout)
+- `/legal`, `/legal/terms|privacy|about` (rendered from raqib's published documents)
 
-Authenticated client requests include the Firebase ID token as a bearer token. Resource route handlers verify it with Firebase Admin SDK and only operate inside `users/{uid}`; the fixed Android APK download is the intentional public exception.
+Authenticated browser requests carry raqib's SSO cookie; native requests carry a raqib
+OAuth access token checked against `/v3/user`. Route handlers resolve membership through
+raqib and only operate inside `users/{uid}`; the Android download redirect is the
+intentional public exception.
 
-## Deploy to Firebase Hosting
+## Deploy
 
-Install and authenticate Firebase CLI, then run:
-
-```bash
-firebase init hosting
-firebase deploy --only hosting,firestore:rules,storage
-```
-
-This project includes `firebase.json`, `firestore.rules`, and `storage.rules`. Use Firebase App Hosting or Hosting with framework support for the Next.js server routes.
+Deploy the Next.js server (Firebase Hosting frameworks backend or Vercel, as before) and
+set the environment from `.env.example`. Firestore security rules live in
+`firestore.rules`; storage is owned by raqib, so there is no app-managed bucket any
+more.
 
 ## Notes
 

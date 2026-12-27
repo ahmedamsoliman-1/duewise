@@ -1,0 +1,237 @@
+name: Duewise Android release
+
+# One release stream for the Android app:
+#   push tag v<version>   -> stable release of that version
+#   manual dispatch       -> chosen version/channel
+#
+# Every run builds the signed APK, publishes a GitHub release and the
+# `duewise` product on Raff (the platform shelf). The website keeps
+# `/api/app-download/android` as a stable redirect to the latest Raff build.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish (e.g. 1.1.0); empty = build.gradle.kts"
+        required: false
+      channel:
+        description: "Release channel"
+        required: true
+        default: stable
+        type: choice
+        options: [stable, beta, alpha, nightly]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: duewise-android-release
+  cancel-in-progress: false
+
+env:
+  RAFF_BASE_URL: ${{ vars.RAFF_BASE_URL || 'https://raff.aamsdn.space' }}
+  RAFF_PRODUCT_SLUG: ${{ vars.RAFF_PRODUCT_SLUG || 'duewise' }}
+
+jobs:
+  meta:
+    name: Resolve version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      channel: ${{ steps.version.outputs.channel }}
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version and channel
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          BASE="$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -1)"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            VERSION="${INPUT_VERSION:-$BASE}"
+            CHANNEL="${INPUT_CHANNEL:-stable}"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            CHANNEL="stable"
+          else
+            VERSION="$BASE"
+            CHANNEL="stable"
+          fi
+          VERSION="$VERSION" CHANNEL="$CHANNEL" node -e '
+            const version = process.env.VERSION;
+            if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
+              throw new Error(`Invalid semantic version: ${version}`);
+            }
+            if (process.env.CHANNEL === "stable" && version.includes("-")) {
+              throw new Error("Stable versions cannot have a prerelease suffix; use a beta/alpha/nightly channel.");
+            }
+          '
+          PRERELEASE="false"
+          if [ "$CHANNEL" != "stable" ]; then PRERELEASE="true"; fi
+          {
+            echo "version=$VERSION"
+            echo "channel=$CHANNEL"
+            echo "tag=v$VERSION"
+            echo "prerelease=$PRERELEASE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing Duewise $VERSION ($CHANNEL)"
+
+  apk:
+    name: Build, sign, publish
+    needs: meta
+    runs-on: ubuntu-latest
+    environment: android-release
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate release credentials
+        env:
+          RAFF_PUBLISH_TOKEN: ${{ secrets.RAFF_PUBLISH_TOKEN }}
+          DUEWISE_ANDROID_KEYSTORE_BASE64: ${{ secrets.DUEWISE_ANDROID_KEYSTORE_BASE64 }}
+          DUEWISE_STORE_PASSWORD: ${{ secrets.DUEWISE_STORE_PASSWORD }}
+          DUEWISE_KEY_ALIAS: ${{ secrets.DUEWISE_KEY_ALIAS }}
+          DUEWISE_KEY_PASSWORD: ${{ secrets.DUEWISE_KEY_PASSWORD }}
+        run: |
+          node -e "const names = ['RAFF_PUBLISH_TOKEN', 'DUEWISE_ANDROID_KEYSTORE_BASE64', 'DUEWISE_STORE_PASSWORD', 'DUEWISE_KEY_ALIAS', 'DUEWISE_KEY_PASSWORD']; const missing = names.filter(name => !process.env[name]); if (missing.length) { console.error('Missing release secrets: ' + missing.join(', ')); process.exit(1); }"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Decode release keystore
+        env:
+          DUEWISE_ANDROID_KEYSTORE_BASE64: ${{ secrets.DUEWISE_ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$DUEWISE_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/duewise-release.keystore"
+          chmod 600 "$RUNNER_TEMP/duewise-release.keystore"
+          echo "DUEWISE_KEYSTORE_FILE=$RUNNER_TEMP/duewise-release.keystore" >> "$GITHUB_ENV"
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/gradle/libs.versions.toml') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Unit tests
+        working-directory: android
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Build release APK
+        working-directory: android
+        env:
+          VERSION_NAME: ${{ needs.meta.outputs.version }}
+          VERSION_CODE: ${{ github.run_number }}
+          DUEWISE_STORE_PASSWORD: ${{ secrets.DUEWISE_STORE_PASSWORD }}
+          DUEWISE_KEY_ALIAS: ${{ secrets.DUEWISE_KEY_ALIAS }}
+          DUEWISE_KEY_PASSWORD: ${{ secrets.DUEWISE_KEY_PASSWORD }}
+        run: |
+          # Android refuses a versionCode lower than the installed build.
+          # 1.0.1 shipped versionCode 2; keep every new build above that floor.
+          export VERSION_CODE=$(( VERSION_CODE + 1000 ))
+          ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Remove release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/duewise-release.keystore"
+
+      - name: Verify the APK is signed
+        run: |
+          set -euo pipefail
+          APK="android/app/build/outputs/apk/release/duewise-${{ needs.meta.outputs.version }}-release.apk"
+          test -f "$APK"
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | tail -1)
+          "$apksigner" verify --print-certs "$APK" | head -5
+
+      - name: Check versionCode stays installable
+        run: |
+          set -euo pipefail
+          APK="android/app/build/outputs/apk/release/duewise-${{ needs.meta.outputs.version }}-release.apk"
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1)
+          CODE=$("$AAPT" dump badging "$APK" | grep -o "versionCode='[0-9]*'" | head -1 | cut -d"'" -f2)
+          echo "versionCode=$CODE"
+          if [ -z "$CODE" ] || [ "$CODE" -lt 3 ]; then
+            echo "versionCode $CODE is below the shipped floor (3): Android would refuse the update." >&2
+            exit 1
+          fi
+
+      - name: Name the APK
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          cp "android/app/build/outputs/apk/release/duewise-${VERSION}-release.apk" \
+             "Duewise-${VERSION}-universal.apk"
+          sha256sum "Duewise-${VERSION}-universal.apk" | tee "Duewise-${VERSION}-universal.apk.sha256"
+
+      - name: Upload APK as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: duewise-android-${{ needs.meta.outputs.version }}
+          path: |
+            Duewise-*-universal.apk
+            Duewise-*-universal.apk.sha256
+          retention-days: 14
+
+      - name: Create or update GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          CHANNEL: ${{ needs.meta.outputs.channel }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          APK="Duewise-${VERSION}-universal.apk"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" "$APK.sha256" --clobber
+          else
+            EXTRA=""
+            if [ "$PRERELEASE" = "true" ]; then EXTRA="--prerelease"; fi
+            gh release create "$TAG" "$APK" "$APK.sha256" \
+              --target "$GITHUB_SHA" \
+              --title "Duewise $VERSION" \
+              --notes "Duewise Android $VERSION ($CHANNEL), built from ${GITHUB_SHA::7}." \
+              $EXTRA
+          fi
+
+      - name: Publish to Raff
+        env:
+          RAFF_PUBLISH_TOKEN: ${{ secrets.RAFF_PUBLISH_TOKEN }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          CHANNEL: ${{ needs.meta.outputs.channel }}
+        run: |
+          node scripts/publish-mobile.mjs \
+            --file "Duewise-${VERSION}-universal.apk" \
+            --version "$VERSION" \
+            --channel "$CHANNEL"
+
+      - name: Summarize
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          CHANNEL: ${{ needs.meta.outputs.channel }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          {
+            echo "### Duewise $VERSION · $CHANNEL"
+            echo
+            echo "- GitHub release: [\`$TAG\`](https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG)"
+            echo "- Raff: [$RAFF_BASE_URL/p/$RAFF_PRODUCT_SLUG]($RAFF_BASE_URL/p/$RAFF_PRODUCT_SLUG)"
+            echo "- Website redirect: https://duewise.aamsdn.space/api/app-download/android"
+          } >> "$GITHUB_STEP_SUMMARY"

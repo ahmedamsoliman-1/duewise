@@ -1,10 +1,16 @@
 "use client";
 
 import { getApps, initializeApp } from "firebase/app";
-import { getAuth, GoogleAuthProvider } from "firebase/auth";
 import { getMessaging, getToken, isSupported } from "firebase/messaging";
-import { getStorage } from "firebase/storage";
 
+/**
+ * Firebase is used only for Cloud Messaging (push notifications). Identity is
+ * raqib's: there is no Firebase Auth instance, no ID token and no Firebase
+ * Storage client in the browser any more.
+ *
+ * These public values belong to the shared `aamsdn-space` project so push
+ * tokens are issued in the same project the BFF sends from.
+ */
 const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY ?? "demo-api-key",
   authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN ?? "demo.firebaseapp.com",
@@ -15,9 +21,6 @@ const firebaseConfig = {
 };
 
 export const firebaseApp = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
-export const auth = getAuth(firebaseApp);
-export const storage = getStorage(firebaseApp);
-export const googleProvider = new GoogleAuthProvider();
 
 export async function requestFcmToken() {
   if (typeof window === "undefined") return undefined;

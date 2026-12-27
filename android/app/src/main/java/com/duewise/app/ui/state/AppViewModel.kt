@@ -149,8 +149,6 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    val googleSupported: Boolean get() = auth.googleSupported
-
     /** Called from a LaunchedEffect tied to the authenticated session. */
     fun openSession() {
         val session = mutableState.value.session as? Session.SignedIn ?: return
@@ -166,8 +164,8 @@ class AppViewModel @Inject constructor(
                 }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
-                // An unknown MFA result must never leave an empty, apparently unlocked workspace.
-                // The BFF remains authoritative; this screen offers a status retry without an unnecessary OTP.
+                // The BFF remains authoritative. A transient identity/network failure
+                // must not show an empty workspace as if it had loaded.
                 mutableState.update { it.copy(sessionCheckFailed = true) }
             } finally {
                 sessionPreparing = false
@@ -177,7 +175,7 @@ class AppViewModel @Inject constructor(
     }
 
     fun refreshAll() {
-        if (!BuildConfig.FIREBASE_ENABLED) {
+        if (!BuildConfig.AUTH_ENABLED) {
             mutableState.update { seededPreview(it).copy(loaded = true, refreshing = false) }
             return
         }
@@ -291,7 +289,7 @@ class AppViewModel @Inject constructor(
 
     fun openRoute(route: String) {
         activeRoute = route
-        if (!BuildConfig.FIREBASE_ENABLED || mutableState.value.session !is Session.SignedIn) return
+        if (!BuildConfig.AUTH_ENABLED || mutableState.value.session !is Session.SignedIn) return
         val session = mutableState.value.session as Session.SignedIn
         if (preparedUid != session.user.uid) return
         when (route) {
@@ -351,28 +349,20 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch { preferences.setTheme(theme) }
     }
 
-    fun signInEmail(email: String, password: String) {
-        performAuth { auth.signInEmail(email, password) }
+    /** Opens raqib's hosted sign-in in the system browser. */
+    fun signIn() {
+        if (!BuildConfig.AUTH_ENABLED) return
+        mutableState.update { it.copy(error = null, authError = null) }
+        runCatching { auth.signIn() }
+            .onFailure { error -> showError(auth.friendlyError(error)) }
     }
 
-    fun signUpEmail(name: String, email: String, password: String) {
-        performAuth { auth.signUpEmail(name, email, password) }
+    /** Consume `duewise://auth/callback?...` from MainActivity. */
+    fun handleAuthRedirect(uri: Uri) {
+        performAuth { auth.handleRedirect(uri) }
     }
 
-    fun signInGoogle(context: Context) {
-        performAuth { auth.signInWithGoogle(context) }
-    }
-
-    fun verifyMfa(code: String) {
-        performAuth(inlineErrors = true) {
-            auth.verifyMfa(code)
-            preparedUid = (mutableState.value.session as? Session.SignedIn)?.user?.uid
-            mutableState.update { it.copy(loaded = false) }
-            refreshAll()
-        }
-    }
-
-    private fun performAuth(inlineErrors: Boolean = false, block: suspend () -> Unit) {
+    private fun performAuth(block: suspend () -> Unit) {
         if (mutableState.value.authBusy) return
         mutableState.update { it.copy(authBusy = true, error = null, authError = null) }
         viewModelScope.launch {
@@ -381,11 +371,7 @@ class AppViewModel @Inject constructor(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
-                if (inlineErrors && mutableState.value.session is Session.MfaRequired) {
-                    mutableState.update { it.copy(authError = auth.friendlyError(error)) }
-                } else {
-                    showError(auth.friendlyError(error))
-                }
+                showError(auth.friendlyError(error))
             } finally {
                 mutableState.update { it.copy(authBusy = false) }
             }
@@ -506,7 +492,7 @@ class AppViewModel @Inject constructor(
     }
 
     suspend fun uploadAsset(kind: ResourceKind, uri: Uri): UploadedAsset {
-        if (!BuildConfig.FIREBASE_ENABLED) error("Uploads are unavailable in the seeded preview.")
+        if (!BuildConfig.AUTH_ENABLED) error("Uploads are unavailable in the seeded preview.")
         mutableState.update { it.copy(uploading = true, error = null) }
         try {
             return repository.uploadAsset(kind, uri)
@@ -550,7 +536,7 @@ class AppViewModel @Inject constructor(
     }
 
     fun fetchInventoryPhotos(force: Boolean = false) {
-        if (!BuildConfig.FIREBASE_ENABLED || mutableState.value.session !is Session.SignedIn) return
+        if (!BuildConfig.AUTH_ENABLED || mutableState.value.session !is Session.SignedIn) return
         val now = System.currentTimeMillis()
         mutableState.value.inventory.mapNotNull { item -> item.storagePath?.takeIf { it.isNotBlank() } }
             .distinct()
@@ -565,7 +551,7 @@ class AppViewModel @Inject constructor(
     fun requestSignedUrl(path: String) = requestSignedUrl(path, force = false)
 
     private fun requestSignedUrl(path: String, force: Boolean) {
-        if (!BuildConfig.FIREBASE_ENABLED || mutableState.value.session !is Session.SignedIn || path.isBlank()) return
+        if (!BuildConfig.AUTH_ENABLED || mutableState.value.session !is Session.SignedIn || path.isBlank()) return
         val now = System.currentTimeMillis()
         val fresh = path in mutableState.value.signedUrls && signedUrlTimes[path]?.let { now - it < SIGNED_URL_CACHE_MS } == true
         if ((!force && fresh) || !imageRequests.add(path)) return
@@ -660,7 +646,7 @@ class AppViewModel @Inject constructor(
     }
 
     fun export(onReady: (String) -> Unit) {
-        if (!BuildConfig.FIREBASE_ENABLED) {
+        if (!BuildConfig.AUTH_ENABLED) {
             showError("Export is unavailable in the seeded preview.")
             return
         }
@@ -685,7 +671,7 @@ class AppViewModel @Inject constructor(
     fun dismissMessage() = mutableState.update { it.copy(error = null, notice = null) }
 
     private fun liveMutationAllowed(): Boolean {
-        if (BuildConfig.FIREBASE_ENABLED) return true
+        if (BuildConfig.AUTH_ENABLED) return true
         showError("Seeded preview is read-only. Add a real Firebase configuration to use live data.")
         return false
     }
