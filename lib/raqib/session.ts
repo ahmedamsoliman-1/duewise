@@ -151,7 +151,21 @@ export async function getSession(): Promise<RaqibSessionView | null> {
   }
 
   const cookieHeader = await forwardedCookieHeader();
-  if (!cookieHeader) return null;
+  if (!cookieHeader) {
+    // Distinguish "never signed in" from "signed in at raqib but the cookies did
+    // not reach this origin" — the second one leaves a workspace looking empty
+    // for no visible reason.
+    try {
+      const jar = await cookies();
+      const seen = [...SESSION_COOKIE_NAMES, ...SID_COOKIE_NAMES].filter((name) => jar.get(name)?.value);
+      if (seen.length > 0) {
+        console.warn(`[Raqib] incomplete session cookies reached this origin: ${seen.join(", ")}`);
+      }
+    } catch {
+      // Outside a request scope.
+    }
+    return null;
+  }
 
   const key = `${AUTH_URL}|${cookieHeader}`;
   const hit = cache.get(key);
@@ -166,6 +180,7 @@ export async function getSession(): Promise<RaqibSessionView | null> {
     if (!response.ok) {
       // A definitive 401 is "signed out" for the cache window. Anything else
       // (5xx/network) is not cached so recovery is instant.
+      if (response.status !== 401) console.warn(`[Raqib] /v1/session answered ${response.status}`);
       return response.status === 401 ? remember(key, null) : null;
     }
     const body = (await response.json()) as { ok?: boolean; data?: RaqibSessionView };
@@ -362,7 +377,20 @@ export async function requireApiUser(request?: Request): Promise<AppUser> {
   if (!membership) {
     throw new RaqibAuthError("no_membership", "You do not have Duewise access yet.", 403);
   }
-  return toAppUser(view, membership);
+  const user = toAppUser(view, membership);
+  // One line per API call: which identity the app resolved and which resource it
+  // touched. Enough to tell "wrong uid" from "empty collection" in the logs.
+  console.info(`[api] uid=${user.uid} role=${user.role} path=${requestPath(request)}`);
+  return user;
+}
+
+function requestPath(request?: Request): string {
+  if (!request) return "-";
+  try {
+    return new URL(request.url).pathname;
+  } catch {
+    return "-";
+  }
 }
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
