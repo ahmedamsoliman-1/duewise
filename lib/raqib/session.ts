@@ -378,9 +378,14 @@ export async function requireApiUser(request?: Request): Promise<AppUser> {
     throw new RaqibAuthError("no_membership", "You do not have Duewise access yet.", 403);
   }
   const user = toAppUser(view, membership);
-  // One line per API call: which identity the app resolved and which resource it
-  // touched. Enough to tell "wrong uid" from "empty collection" in the logs.
-  console.info(`[api] uid=${user.uid} role=${user.role} path=${requestPath(request)}`);
+  // One line per API call: which identity the app resolved and which database it
+  // will read. A correct uid against the wrong Firebase project looks exactly
+  // like lost data (200s, empty lists), so name the project every time.
+  const project = process.env.FIREBASE_PROJECT_ID ?? process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ?? "(unset)";
+  const database = (process.env.FIREBASE_DATABASE_ID ?? "").trim() || "(default)";
+  console.info(
+    `[api] uid=${user.uid} role=${user.role} path=${requestPath(request)} firestore=${project}/${database}`
+  );
   return user;
 }
 
