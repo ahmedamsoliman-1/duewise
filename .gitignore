@@ -13,3 +13,5 @@ temp/
 .env.legacy
 .GH.env
 .Vercel.env
+.vercel
+.env*
