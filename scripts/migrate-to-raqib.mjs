@@ -38,7 +38,7 @@ const FILES = flag("files");
 const OLD_ENV = arg("old-env", resolve(root, ".env.legacy"));
 const NEW_ENV = arg("new-env", resolve(root, "../raqib/.env"));
 const APP_ENV = arg("app-env", resolve(root, ".env"));
-const NEW_DB = arg("new-db", "duewise");
+const NEW_DB_ARG = arg("new-db", "");
 const ONLY_USER = arg("user");
 const INCLUDE_EMPTY = flag("include-empty");
 const SUBCOLLECTIONS = ["tasks", "documents", "subscriptions", "inventory", "familyMembers", "lifeEvents", "streamItems"];
@@ -218,7 +218,12 @@ async function main() {
   // Namespaced admin.firestore() ignores a second argument, so the database ID
   // must go through the modular getFirestore() — otherwise every write lands in
   // (default) and a missing target database fails silently instead of loudly.
-  const newDb = getFirestore(raqib, NEW_DB);
+  //
+  // The target database follows the raqib env unless --new-db overrides it.
+  // aamsdn-space has no dedicated `duewise` database (Firestore refuses to
+  // create one without billing), so the app and this script both use (default).
+  const NEW_DB = NEW_DB_ARG || (newEnv.FIREBASE_DATABASE_ID ?? "").trim().replace(/^["']|["']$/g, "") || "(default)";
+  const newDb = NEW_DB === "(default)" ? getFirestore(raqib) : getFirestore(raqib, NEW_DB);
   const oldAuth = admin.auth(legacy);
   const newAuth = admin.auth(raqib);
   const oldBucket = admin.storage(legacy).bucket(oldEnv.GCP_STORAGE_BUCKET ?? oldEnv.FIREBASE_STORAGE_BUCKET);
@@ -323,7 +328,14 @@ async function main() {
   console.log(`Users to migrate: ${plan.filter((entry) => entry.newUid).length}; skipped without a raqib account: ${skippedUsers}.`);
   console.log(`Files found: ${filePlan.length}.`);
 
-  if (FILES && filePlan.length) {
+  if (FILES && filePlan.length && !APPLY) {
+    // A dry run must not write bytes: an earlier run copied part of the bucket
+    // before failing on a content-type rejection, which is not "dry".
+    for (const item of filePlan) {
+      console.log(`  would copy ${item.key} (${item.size} bytes, ${item.contentType})`);
+    }
+    console.log(`\nDry run: ${filePlan.length} file(s) would be copied. Re-run with --apply --files to copy them.`);
+  } else if (FILES && filePlan.length) {
     const store = storage({ ...newEnv, ...appEnv });
     if (!store) {
       throw new Error("--files needs RAQIB_STORAGE_CLIENT_ID and RAQIB_STORAGE_CLIENT_SECRET in the raqib env.");
